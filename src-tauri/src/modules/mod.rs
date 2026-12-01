@@ -24,8 +24,11 @@ pub mod apikey_fun_links;
 pub(crate) mod apikey_fun_vault;
 pub(crate) mod antigravity_composer_status;
 pub mod antigravity_credential;
+#[cfg(any(windows, test))]
+pub(crate) mod antigravity_standalone_acp;
 pub mod antigravity_legacy_instance;
 pub mod antigravity_paths;
+pub mod antigravity_proxy;
 pub(crate) mod antigravity_shared_switch;
 pub mod antigravity_switch_history;
 pub mod antigravity_token_usage;
@@ -45,6 +48,7 @@ pub mod claude_desktop_gateway;
 pub(crate) mod claude_desktop_gateway_config;
 pub mod claude_instance;
 pub mod client_version;
+pub(crate) mod client_initialization;
 pub mod codebuddy_account;
 pub(crate) mod codebuddy_cli;
 pub mod codebuddy_cn_account;
@@ -182,17 +186,26 @@ pub mod provider_token_keeper;
 pub mod qoder_account;
 #[path = "../../../crates/cockpit-core/src/modules/qoder_channel.rs"]
 mod qoder_channel;
+#[path = "../../../crates/cockpit-core/src/modules/qoder_cn_account.rs"]
+pub mod qoder_cn_account;
 #[path = "../../../crates/cockpit-core/src/modules/qoder_identity.rs"]
 mod qoder_identity;
 pub mod qoder_instance;
+pub mod qoder_native;
+pub(crate) mod qoder_cn_clients;
+#[path = "../../../crates/cockpit-core/src/modules/qoder_native_profile.rs"]
+pub(crate) mod qoder_native_profile;
 #[path = "../../../crates/cockpit-core/src/modules/qoder_oauth.rs"]
 pub mod qoder_oauth;
 #[path = "../../../crates/cockpit-core/src/modules/qoder_paths.rs"]
 pub(crate) mod qoder_paths;
+pub mod qoder_quota_alert;
 pub mod quota;
 pub mod quota_cache;
 pub(crate) mod platform_quota_history;
 pub mod remote_config;
+#[path = "../../../crates/cockpit-core/src/modules/epoch_time.rs"]
+pub(crate) mod epoch_time;
 pub mod secure_account_storage;
 #[path = "../../../crates/cockpit-core/src/modules/account_file_crypto.rs"]
 mod account_file_crypto;
@@ -204,6 +217,7 @@ pub mod sync_settings;
 pub mod t3code_account;
 pub mod t3code_app_injection;
 pub mod t3code_native_settings;
+pub mod t3code_privacy;
 pub mod t3code_instance;
 pub mod t3code_provider_bindings;
 #[cfg(test)]
@@ -246,6 +260,7 @@ pub(crate) mod workbuddy_auth_crypto;
 pub mod workbuddy_auto_checkin;
 pub mod workbuddy_instance;
 pub mod workbuddy_oauth;
+pub mod workbuddy_log_limits;
 pub mod workbuddy_model_probe;
 pub mod workbuddy_session_transfer;
 mod workbuddy_workspace_rebind;

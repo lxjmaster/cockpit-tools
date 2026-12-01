@@ -206,6 +206,19 @@ pub fn close_qoder_instances(user_data_dirs: &[String], timeout_secs: u64) -> Re
     )
 }
 
+/// Closes the CN desktop client so its credential files can be replaced. The
+/// pid list comes from `qoder_native`, which scopes the match to the CN install
+/// directory instead of taking every process that shares the launcher name.
+pub(crate) fn close_qoder_cn_client(pids: &[u32], timeout_secs: u64) -> Result<(), String> {
+    if pids.is_empty() {
+        return Ok(());
+    }
+    crate::modules::logger::log_info(&format!(
+        "[Qoder CN Close] closing selected client pids={pids:?}"
+    ));
+    close_pids(pids, timeout_secs)
+}
+
 pub fn close_trae_instances(user_data_dirs: &[String], timeout_secs: u64) -> Result<(), String> {
     let default_dir = get_default_trae_user_data_dir_for_os()
         .map(|value| normalize_path_for_compare(&value))
@@ -518,6 +531,12 @@ pub fn close_minimax_code_instances(
     let entries = collect_minimax_code_process_entries();
     let target_pids = minimax_code_pids_for_user_data_dirs(&entries, &normalized);
     if target_pids.is_empty() {
+        if entries.is_empty() && !minimax_code_client_confirmed_stopped() {
+            crate::modules::logger::log_warn(
+                "[MiniMax Code Close] 精确路径未匹配到进程，但系统仍检测到 MiniMax Code 运行或进程探测不可信，拒绝静默跳过关闭",
+            );
+            return Err("检测到 MiniMax Code 仍在运行，但未能匹配其进程路径。请先完全退出 MiniMax Code（含托盘图标）或在设置中核对启动路径后再切号".to_string());
+        }
         crate::modules::logger::log_info(
             "[MiniMax Code Close] 未匹配到目标实例的 Electron userData 目录，无需关闭",
         );
@@ -708,7 +727,7 @@ pub fn close_pid(pid: u32, timeout_secs: u64) -> Result<(), String> {
 }
 
 #[cfg(target_os = "macos")]
-fn request_desktop_graceful_close(pid: u32, log_prefix: &str) -> bool {
+pub(crate) fn request_desktop_graceful_close(pid: u32, log_prefix: &str) -> bool {
     if pid == 0 {
         return true;
     }
@@ -1293,6 +1312,15 @@ pub fn start_antigravity_with_args(
     user_data_dir: &str,
     extra_args: &[String],
 ) -> Result<u32, String> {
+    start_antigravity_with_args_proxy(user_data_dir, extra_args, None)
+}
+
+/// 启动 Antigravity IDE，注入账号自定义出口代理（None = 回落全局代理）。
+pub fn start_antigravity_with_args_proxy(
+    user_data_dir: &str,
+    extra_args: &[String],
+    egress_proxy_url: Option<&str>,
+) -> Result<u32, String> {
     crate::modules::logger::log_info("正在启动 Antigravity IDE...");
 
     let launch_path = resolve_antigravity_launch_path()?;
@@ -1313,7 +1341,12 @@ pub fn start_antigravity_with_args(
                 args.push(arg.to_string());
             }
         }
-        let pid = spawn_open_app_with_options(&app_root, &args, true)
+        let spawn_result = if egress_proxy_url.is_some() {
+            spawn_open_app_with_antigravity_proxy(&app_root, &args, true, egress_proxy_url)
+        } else {
+            spawn_open_app_with_options(&app_root, &args, true)
+        };
+        let pid = spawn_result
             .map_err(|e| format!("启动 Antigravity IDE 失败: {}", e))?;
         crate::modules::logger::log_info("Antigravity IDE 启动命令已发送（open -n -a）");
         if !user_data_dir_trimmed.is_empty() {
@@ -1344,7 +1377,7 @@ pub fn start_antigravity_with_args(
         if let Some(parent) = launch_path.parent() {
             cmd.current_dir(parent);
         }
-        apply_managed_proxy_env_to_command(&mut cmd);
+        apply_antigravity_proxy_env_to_command(&mut cmd, egress_proxy_url);
         if should_detach_child() {
             cmd.creation_flags(0x08000000 | CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS); // CREATE_NO_WINDOW | detached
             cmd.stdin(Stdio::null())
@@ -1375,7 +1408,7 @@ pub fn start_antigravity_with_args(
     #[cfg(target_os = "linux")]
     {
         let mut cmd = Command::new(&launch_path);
-        apply_managed_proxy_env_to_command(&mut cmd);
+        apply_antigravity_proxy_env_to_command(&mut cmd, egress_proxy_url);
         if should_detach_child() {
             cmd.stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -1409,17 +1442,31 @@ pub(crate) fn start_managed_antigravity_on_macos(
     user_data_dir: &str,
     extra_args: &[String],
 ) -> Result<u32, String> {
+    start_managed_antigravity_on_macos_for_account(user_data_dir, extra_args, None)
+}
+
+/// 启动受管 Antigravity 实例，注入账号自定义出口代理（None = 回落全局代理）。
+#[cfg(target_os = "macos")]
+pub(crate) fn start_managed_antigravity_on_macos_for_account(
+    user_data_dir: &str,
+    extra_args: &[String],
+    egress_proxy_url: Option<&str>,
+) -> Result<u32, String> {
     crate::modules::antigravity_composer_status::launch(user_data_dir, extra_args, |args| {
-        start_managed_antigravity_process(user_data_dir, args)
+        start_managed_antigravity_process(user_data_dir, args, egress_proxy_url)
     })
 }
 
 #[cfg(target_os = "macos")]
-fn start_managed_antigravity_process(user_data_dir: &str, extra_args: &[String]) -> Result<u32, String> {
+fn start_managed_antigravity_process(
+    user_data_dir: &str,
+    extra_args: &[String],
+    egress_proxy_url: Option<&str>,
+) -> Result<u32, String> {
     let executable = resolve_antigravity_legacy_launch_path()?;
     let mut cmd = Command::new(executable);
     sanitize_macos_gui_launch_env(&mut cmd);
-    apply_managed_proxy_env_to_command(&mut cmd);
+    apply_antigravity_proxy_env_to_command(&mut cmd, egress_proxy_url);
     cmd.env_remove("JETSKI_OAUTH_TOKEN");
     let positional_start = extra_args
         .iter()
@@ -1435,12 +1482,25 @@ pub fn start_antigravity_legacy_with_args(
     user_data_dir: &str,
     extra_args: &[String],
 ) -> Result<u32, String> {
+    start_antigravity_legacy_with_args_proxy(user_data_dir, extra_args, None)
+}
+
+/// 启动 Antigravity 桌面端，注入账号自定义出口代理（None = 回落全局代理）。
+pub fn start_antigravity_legacy_with_args_proxy(
+    user_data_dir: &str,
+    extra_args: &[String],
+    egress_proxy_url: Option<&str>,
+) -> Result<u32, String> {
     crate::modules::antigravity_composer_status::launch(user_data_dir, extra_args, |args| {
-        start_antigravity_legacy_process(user_data_dir, args)
+        start_antigravity_legacy_process(user_data_dir, args, egress_proxy_url)
     })
 }
 
-fn start_antigravity_legacy_process(user_data_dir: &str, extra_args: &[String]) -> Result<u32, String> {
+fn start_antigravity_legacy_process(
+    user_data_dir: &str,
+    extra_args: &[String],
+    egress_proxy_url: Option<&str>,
+) -> Result<u32, String> {
     crate::modules::logger::log_info("正在启动 Antigravity...");
 
     let launch_path = resolve_antigravity_legacy_launch_path()?;
@@ -1460,7 +1520,12 @@ fn start_antigravity_legacy_process(user_data_dir: &str, extra_args: &[String]) 
                 args.push(arg.to_string());
             }
         }
-        let pid = spawn_open_app_with_options(&app_root, &args, true)
+        let spawn_result = if egress_proxy_url.is_some() {
+            spawn_open_app_with_antigravity_proxy(&app_root, &args, true, egress_proxy_url)
+        } else {
+            spawn_open_app_with_options(&app_root, &args, true)
+        };
+        let pid = spawn_result
             .map_err(|e| format!("启动 Antigravity 失败: {}", e))?;
         crate::modules::logger::log_info("Antigravity 启动命令已发送（open -n -a）");
         if !user_data_dir_trimmed.is_empty() {
@@ -1491,7 +1556,7 @@ fn start_antigravity_legacy_process(user_data_dir: &str, extra_args: &[String]) 
         if let Some(parent) = launch_path.parent() {
             cmd.current_dir(parent);
         }
-        apply_managed_proxy_env_to_command(&mut cmd);
+        apply_antigravity_proxy_env_to_command(&mut cmd, egress_proxy_url);
         if should_detach_child() {
             cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS);
             cmd.stdin(Stdio::null())
@@ -1523,7 +1588,7 @@ fn start_antigravity_legacy_process(user_data_dir: &str, extra_args: &[String]) 
     #[cfg(target_os = "linux")]
     {
         let mut cmd = Command::new(&launch_path);
-        apply_managed_proxy_env_to_command(&mut cmd);
+        apply_antigravity_proxy_env_to_command(&mut cmd, egress_proxy_url);
         if should_detach_child() {
             cmd.stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -2010,12 +2075,12 @@ fn try_collect_codex_process_entries_from_powershell(
         let (Some(pid), Some(parent_pid), Some(cmdline)) = (pid, parent_pid, cmdline) else {
             return Err("Windows 进程探测返回不完整的记录".into());
         };
-        let lower = cmdline.to_lowercase();
-        if lower.is_empty() {
+        let tokens = split_command_tokens(cmdline);
+        if tokens.is_empty() {
             return Err("Windows 进程探测返回空命令行".into());
         }
         let dir = extract_user_data_dir_from_command_line(cmdline);
-        if is_helper_command_line(&lower) || lower.contains("crashpad_handler") {
+        if is_windows_codex_helper(expected_exe_path, tokens.iter().skip(1).map(String::as_str)) {
             if let Some(dir) = dir {
                 child_user_data_by_parent.entry(parent_pid).or_insert(dir);
             }
@@ -2174,20 +2239,13 @@ fn collect_codex_process_snapshot_from_sysinfo(
             continue;
         }
 
-        let args_line = process
-            .cmd()
-            .iter()
-            .map(|arg| arg.to_string_lossy().to_lowercase())
-            .collect::<Vec<String>>()
-            .join(" ");
-        if args_line.trim().is_empty() {
+        let args = process.cmd();
+        if args.is_empty() {
             complete = false;
             continue;
         }
-        let dir = extract_user_data_dir(process.cmd());
-        if !args_line.is_empty()
-            && (is_helper_command_line(&args_line) || args_line.contains("crashpad_handler"))
-        {
+        let dir = extract_user_data_dir(args);
+        if is_windows_codex_helper(&resolved_exe, args.iter().skip(1).filter_map(|arg| arg.to_str())) {
             if let (Some(parent_pid), Some(dir)) = (process.parent(), dir) {
                 child_user_data_by_parent
                     .entry(parent_pid.as_u32())
@@ -2243,19 +2301,9 @@ fn collect_codex_main_process_entries_from_sysinfo_fast(
             continue;
         }
 
-        let args_line = process
-            .cmd()
-            .iter()
-            .map(|arg| arg.to_string_lossy().to_ascii_lowercase())
-            .collect::<Vec<String>>()
-            .join(" ");
-        if args_line.trim().is_empty() {
-            continue;
-        }
-        if !args_line.is_empty()
-            && (is_helper_command_line(&args_line)
-                || args_line.contains("crashpad_handler")
-                || is_codex_windows_resource_process_command_line(&args_line))
+        let args = process.cmd();
+        if args.is_empty()
+            || is_windows_codex_helper(&resolved_exe, args.iter().skip(1).filter_map(|arg| arg.to_str()))
         {
             continue;
         }

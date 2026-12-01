@@ -8,6 +8,10 @@ export async function listAccounts(): Promise<Account[]> {
     return await invoke('list_accounts');
 }
 
+export function syncAntigravityStandaloneAcp(accountId: string): Promise<void> {
+    return invoke('sync_antigravity_standalone_acp', { accountId });
+}
+
 export async function addAccountWithToken(refreshToken: string): Promise<Account> {
     return await invoke('add_account', { refreshToken });
 }
@@ -107,6 +111,10 @@ export function launchAntigravityCli(options: AntigravityCliLaunchOptions): Prom
 
 export function getAntigravityCliLaunchCommand(options: AntigravityCliLaunchOptions): Promise<string> {
     return invoke('antigravity_cli_launch_command', { ...options });
+}
+
+export function updateAntigravityAccountEgressProxy(accountId: string, egressProxyUrl: string | null): Promise<Account> {
+    return invoke('update_antigravity_account_egress_proxy', { accountId, egressProxyUrl });
 }
 
 

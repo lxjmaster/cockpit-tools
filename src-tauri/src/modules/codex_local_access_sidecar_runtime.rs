@@ -456,6 +456,7 @@ async fn update_sidecar_auth_result_health(event: &SidecarAuthResultEvent, pool_
 }
 
 pub(crate) fn emit_local_access_state_updated() {
+    crate::modules::t3code_app_injection::notify_gateway_state_changed();
     let Some(app) = crate::get_app_handle() else {
         return;
     };
@@ -2184,6 +2185,24 @@ fn write_local_access_profile_transport_config(
     managed_realtime_sideband: Option<&str>,
     client_controls_speed: bool,
 ) -> Result<(), String> {
+    write_local_access_profile_transport_config_with_retry_preservation(
+        profile_dir,
+        collection,
+        api_key,
+        managed_realtime_sideband,
+        client_controls_speed,
+        false,
+    )
+}
+
+fn write_local_access_profile_transport_config_with_retry_preservation(
+    profile_dir: &Path,
+    collection: &CodexLocalAccessCollection,
+    api_key: &str,
+    managed_realtime_sideband: Option<&str>,
+    client_controls_speed: bool,
+    preserve_explicit_retry_overrides: bool,
+) -> Result<(), String> {
     use crate::modules::codex_speed::{CLIENT_SERVICE_TIER_HEADER, CLIENT_SERVICE_TIER_VALUE};
 
     let path = profile_config_path(profile_dir);
@@ -2217,7 +2236,15 @@ fn write_local_access_profile_transport_config(
             };
         }
         if selected_local {
-            changed |= apply_local_access_client_retry_policy(provider);
+            let supports_websockets = provider
+                .get("supports_websockets")
+                .and_then(|item| item.as_bool())
+                .unwrap_or_else(|| profile_api_key_supports_websockets(collection, api_key));
+            changed |= if preserve_explicit_retry_overrides {
+                reconcile_local_access_client_retry_policy(provider, supports_websockets)
+            } else {
+                apply_local_access_client_retry_policy(provider, supports_websockets)
+            };
         }
     }
     // WebRTC sideband ignores model provider.base_url by default but reuses its
@@ -2283,6 +2310,7 @@ async fn write_local_access_profile_credentials(
         .map(crate::modules::codex_config_format::read_codex_config_doc_from_str)
         .transpose()?;
     let mut managed_realtime_sideband = None;
+    let mut preserve_explicit_retry_overrides = false;
     if let Some(doc) = previous_config.as_ref() {
         if profile_has_managed_realtime_sideband(profile_dir, doc)? {
             managed_realtime_sideband = doc
@@ -2290,6 +2318,8 @@ async fn write_local_access_profile_credentials(
                 .and_then(|item| item.as_str())
                 .map(str::to_owned);
         }
+        preserve_explicit_retry_overrides =
+            recorded_takeover_ownership_matches(profile_dir, doc)? == Some(true);
     }
     if let Some(oauth) = prepared_oauth {
         codex_account::write_api_key_account_bundle_with_oauth_to_dir(
@@ -2300,13 +2330,14 @@ async fn write_local_access_profile_credentials(
     } else {
         codex_account::write_account_bundle_to_dir(profile_dir, &runtime_account)?;
     }
-    write_local_access_profile_transport_config(
+    write_local_access_profile_transport_config_with_retry_preservation(
         profile_dir,
         collection,
         &runtime_api_key,
         managed_realtime_sideband.as_deref(),
         // A profile-specific key belongs to its own provider gateway.
         api_key.is_none(),
+        preserve_explicit_retry_overrides,
     )?;
     Ok((runtime_api_key, supports_websockets))
 }
@@ -2740,6 +2771,7 @@ fn normalize_api_key_label(label: Option<&str>, fallback: &str) -> String {
 fn build_local_access_api_key(label: Option<&str>) -> CodexLocalAccessApiKey {
     let now = now_ms();
     CodexLocalAccessApiKey {
+        workbuddy_delegate: None,
         max_reasoning_effort: None,
         id: generate_local_api_key_id(),
         label: normalize_api_key_label(label, &default_local_api_key_label()),
@@ -2776,6 +2808,7 @@ fn normalize_collection_api_keys(collection: &mut CodexLocalAccessCollection) ->
             collection.api_key.trim().to_string()
         };
         collection.api_keys.push(CodexLocalAccessApiKey {
+            workbuddy_delegate: None,
             max_reasoning_effort: None,
             id: generate_local_api_key_id(),
             label: default_local_api_key_label(),

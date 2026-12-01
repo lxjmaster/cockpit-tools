@@ -31,6 +31,8 @@ mod compat;
 mod compat_http;
 mod compat_options;
 mod connection_error;
+#[cfg(test)]
+mod connect_recovery_http_tests;
 pub mod contract;
 pub mod continuity_bridge;
 pub mod diagnostics;
@@ -46,6 +48,9 @@ mod grok_errors;
 mod grok_wire;
 mod http;
 mod workbuddy_acp;
+mod workbuddy_delegate;
+mod workbuddy_delegate_protocol;
+mod workbuddy_delegate_runtime;
 mod http_compression;
 pub mod identity;
 mod images;
@@ -79,13 +84,20 @@ mod request_body;
 mod request_compat;
 mod encrypted_reasoning;
 mod request_metrics;
+mod request_upload;
 mod response_wire;
 mod replay_wire;
 mod responses_custom_results;
 mod responses_host_results;
 mod responses_http_input;
+mod deepseek_responses;
 mod responses_tool_history;
 mod retry;
+mod stream_recovery;
+#[cfg(all(test, target_os = "windows"))]
+mod stream_recovery_cli_tests;
+#[cfg(test)]
+mod stream_recovery_http_tests;
 mod reasoning_policy;
 mod server;
 mod token_count;
@@ -97,6 +109,9 @@ mod websocket;
 mod websocket_io;
 
 pub use server::{start, Handle, Options};
+pub(crate) use workbuddy_delegate::{
+    workbuddy_delegate_catalog_for_model, workbuddy_delegate_catalog_for_source,
+};
 
 #[cfg(test)]
 pub(crate) use compat::ollama_show as compat_catalog_show_for_test;

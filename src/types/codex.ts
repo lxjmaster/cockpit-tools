@@ -1,5 +1,28 @@
 import { isOpenAIOfficialUsageAccount } from "../utils/openaiOfficialUsage";
 
+export interface CodexWorkbuddyDelegateModel {
+  id: string;
+  name: string;
+}
+
+export interface CodexWorkbuddyDelegateCatalog {
+  models: CodexWorkbuddyDelegateModel[];
+  currentModelId: string;
+  reasoningEfforts: string[];
+  currentReasoningEffort?: string | null;
+}
+
+export interface CodexWorkbuddyDelegateProfile {
+  id: string;
+  apiKeyId: string;
+  workbuddyAccountId: string;
+  profileDir: string;
+  publicModel: string;
+  modelId: string;
+  reasoningEffort: string;
+  launchCommand: string;
+}
+
 export type CodexApiProviderMode = "openai_builtin" | "custom";
 export type CodexProviderWireApi = "responses" | "chat_completions" | "anthropic";
 
@@ -115,6 +138,9 @@ export interface CodexAccount {
   api_image_generation_account_ids?: string[] | null;
   api_image_generation_account_models?: Record<string, string> | null;
   bound_oauth_account_id?: string | null;
+  /** Linked provider account reference only; never contains the source credentials. */
+  api_credential_kind?: string | null;
+  api_credential_ref?: string | null;
   /** Grok 供应商账号绑定的 Grok 平台账号 ID：上游凭据来自该 Grok 账号（OAuth）。 */
   upstream_grok_account_id?: string | null;
   user_id?: string;
@@ -571,6 +597,9 @@ export interface CodexSessionUsageRequest extends CodexSessionUsageCursor {
   cachedInputTokens: number;
   outputTokens: number;
   estimatedCostUsd: number | null;
+  firstResponseMs?: number | null;
+  outputGenerationMs?: number | null;
+  tokensPerSecond?: number | null;
 }
 
 export interface CodexSessionUsagePage {
@@ -587,6 +616,7 @@ export interface CodexSessionUsageReport {
   modelOptions: CodexSessionUsageInstanceOption[];
   projectOptions: CodexSessionUsageInstanceOption[];
   byDay: CodexSessionUsageBreakdownRow[];
+  byHour?: CodexSessionUsageBreakdownRow[];
   instances: CodexSessionUsageInstanceOption[];
   fromTimestamp?: number | null;
   toTimestamp?: number | null;

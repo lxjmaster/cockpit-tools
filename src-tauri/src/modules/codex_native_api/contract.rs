@@ -175,9 +175,15 @@ pub struct Route {
     pub wire_api: WireApi,
     pub compact_endpoint: Option<EndpointOverride>,
     pub websocket_endpoint: Option<EndpointOverride>,
-    pub default_service_tier: Option<String>,
+    pub default_service_tier: Option<RouteServiceTier>,
     /// Held until the request or stream actually ends.
     pub permit: Option<Arc<dyn Send + Sync>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum RouteServiceTier {
+    Default(String),
+    MemberOverride(crate::models::codex::CodexAppSpeed),
 }
 
 impl Route {
@@ -259,8 +265,12 @@ impl ServiceError {
     /// upstream error text. Retiring a pool grants no permission to replay.
     pub(crate) fn transport_failure_kind(&self) -> Option<TransportFailureKind> {
         self.transport_failure.or_else(|| match self.code {
-            "upstream_connect_timeout" | "upstream_idle_timeout" | "upstream_timeout" =>
-                Some(TransportFailureKind::Network),
+            "upstream_connect_timeout"
+            | "upstream_idle_timeout"
+            | "upstream_timeout"
+            | "websocket_connect_timeout"
+            | "websocket_send_timeout"
+            | "websocket_initial_timeout" => Some(TransportFailureKind::Network),
             _ => None,
         })
     }
@@ -365,7 +375,27 @@ pub struct OfficialFallbackFailure {
     pub retry_after: Option<Duration>,
 }
 
+/// An explicitly configured, single-source WorkBuddy native-delegate grant.
+/// Deliberately not Debug/Serialize: the credential is passed only to the private CLI bootstrap.
+pub struct WorkbuddyDelegateSelection {
+    pub route: Route,
+    pub source_generation: String,
+    pub access_token: String,
+    pub domestic: bool,
+    pub effort: String,
+}
+
 pub trait Host: Send + Sync + 'static {
+    /// Resolve an explicit native-delegate grant before generic routing, history
+    /// rebuilding, account reselection or retry policy can run. None preserves
+    /// the existing cloud/text and ordinary provider paths.
+    fn workbuddy_delegate_route<'a>(
+        &'a self,
+        _caller: &'a Caller,
+        _public_model: &'a str,
+    ) -> BoxFuture<'a, Result<Option<WorkbuddyDelegateSelection>, ServiceError>> {
+        Box::pin(async { Ok(None) })
+    }
     /// Retire only the failed client generation. Fast in-memory work only;
     /// existing streams keep their client clones and must not be cancelled.
     fn invalidate_transport(&self, _identity: &str) -> bool {

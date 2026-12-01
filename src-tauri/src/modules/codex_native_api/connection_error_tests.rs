@@ -272,16 +272,45 @@ async fn exhausted_failover_names_the_last_attempted_proxy() {
 
 #[tokio::test]
 async fn refused_local_proxy_is_distinct_from_direct_connection_failure() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let endpoint = format!("http://{}", listener.local_addr().unwrap());
-    drop(listener);
+    // Hold the port without listening. This tests the actual transport error
+    // explanation, independent of the gateway's bounded recovery policy and
+    // Windows' connection-refusal latency (which can exceed a 2s open limit).
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let endpoint = format!("http://{}", socket.local_addr().unwrap());
+    // macOS can drop SYNs while a port is bound without listening. Release it
+    // so this fixture gets a refusal, the distinct failure it asserts below.
+    #[cfg(target_os = "macos")]
+    drop(socket);
     for proxied in [true, false] {
         let mut selected = route(proxied.then_some(endpoint.as_str()), "closed-local-proxy");
-        if !proxied {
-            selected.base_url = endpoint.clone();
-        }
-        let (status, value) = call(vec![selected], Duration::from_secs(2)).await;
-        assert_eq!(status, 503, "{value}");
+        // Even the unused HTTPS target is loopback; no public name is resolved.
+        selected.base_url = if proxied {
+            "https://127.0.0.1:1".into()
+        } else {
+            endpoint.clone()
+        };
+        let source = tokio::time::timeout(
+            Duration::from_secs(15),
+            selected
+                .client
+                .post(format!("{}/responses", selected.base_url))
+                .body("synthetic refusal")
+                .send(),
+        )
+        .await
+        .expect("local refused connection must return typed evidence")
+        .unwrap_err();
+        assert!(source.is_connect() && !source.is_builder());
+        let metadata =
+            crate::modules::codex_native_api::diagnostics::ConnectFailureMetadata::from_reqwest(
+                &source,
+            );
+        assert_eq!(metadata.io_error_kind,
+            Some(crate::modules::codex_native_api::diagnostics::ConnectIoErrorKind::ConnectionRefused));
+        let error = request(&selected, &source);
+        assert_eq!((error.status, error.code), (502, "upstream_unavailable"));
+        assert!(!error.credential_scope);
         let locale = config::get_user_config().language;
         let expected = if proxied {
             i18n::translate(
@@ -297,7 +326,7 @@ async fn refused_local_proxy_is_distinct_from_direct_connection_failure() {
                 &[("target", &target)],
             )
         };
-        assert_eq!(value["error"]["message"], expected);
+        assert_eq!(error.message, expected);
     }
 }
 
@@ -353,4 +382,64 @@ async fn real_upstream_auth_rejection_survives_later_proxy_connection_failures()
     assert!(!value.to_string().contains("unavailable-fallback"));
     proxy_task.await.unwrap();
     task.abort();
+}
+
+#[test]
+fn large_request_timeout_uses_size_aware_message_without_affecting_small_or_connection_errors() {
+    let proxied = route(Some("http://127.0.0.1:7890"), "node-a");
+    let direct = route(None, "direct");
+    let locale = config::get_user_config().language;
+    let large_bytes = 110 * 1024 * 1024;
+    let large_size = format_request_size_mb(large_bytes);
+    assert_eq!(large_size, "110.0 MB");
+
+    let large_proxy = timeout_with_request_bytes(&proxied, large_bytes);
+    assert_eq!(
+        large_proxy.message,
+        i18n::translate(
+            &locale,
+            "common.networkErrors.proxyLargeRequestTimeout",
+            &[
+                ("proxy", "node-a"),
+                ("target", "ChatGPT"),
+                ("size", &large_size)
+            ],
+        )
+    );
+
+    let large_direct = timeout_with_request_bytes(&direct, large_bytes);
+    assert_eq!(
+        large_direct.message,
+        i18n::translate(
+            &locale,
+            "common.networkErrors.directLargeRequestTimeout",
+            &[("target", "ChatGPT"), ("size", &large_size)],
+        )
+    );
+
+    let small_proxy = timeout_with_request_bytes(&proxied, LARGE_REQUEST_BYTES - 1);
+    assert_eq!(
+        small_proxy.message,
+        i18n::translate(
+            &locale,
+            "common.networkErrors.proxyTimeout",
+            &[("proxy", "node-a"), ("target", "ChatGPT")],
+        )
+    );
+
+    let connection = explain_with_request_bytes(
+        &proxied,
+        ServiceError::new(502, "upstream_unavailable", ""),
+        Cause::Connection,
+        &locale,
+        large_bytes,
+    );
+    assert_eq!(
+        connection.message,
+        i18n::translate(
+            &locale,
+            "common.networkErrors.proxyConnection",
+            &[("proxy", "node-a"), ("target", "ChatGPT")],
+        )
+    );
 }

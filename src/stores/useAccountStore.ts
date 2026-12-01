@@ -140,6 +140,7 @@ let fetchAccountsPromise: Promise<void> | null = null;
 let fetchAccountsLastTime = 0;
 let fetchAccountsSeq = 0;
 const fetchCurrentPromises: Partial<Record<AntigravityRuntimeTarget, Promise<void>>> = {};
+const fetchCurrentSeq: Partial<Record<AntigravityRuntimeTarget, number>> = {};
 const fetchCurrentLastTimes: Partial<Record<AntigravityRuntimeTarget, number>> = {};
 let allowNextEmptyAccountList = false;
 const allowNextEmptyCurrentAccountByTarget: Partial<Record<AntigravityRuntimeTarget, boolean>> = {};
@@ -176,8 +177,8 @@ interface AccountState {
     currentAccountsByTarget: CurrentAccountsByTarget;
     loading: boolean;
     error: string | null;
-    fetchAccounts: (options?: { background?: boolean }) => Promise<void>;
-    fetchCurrentAccount: (runtimeTarget?: AntigravityRuntimeTarget) => Promise<void>;
+    fetchAccounts: (options?: { background?: boolean; fresh?: boolean; allowEmpty?: boolean; throwOnError?: boolean }) => Promise<void>;
+    fetchCurrentAccount: (runtimeTarget?: AntigravityRuntimeTarget, options?: { fresh?: boolean; allowEmpty?: boolean }) => Promise<void>;
     addAccount: (email: string, refreshToken: string) => Promise<Account>;
     deleteAccount: (accountId: string) => Promise<void>;
     deleteAccounts: (accountIds: string[]) => Promise<void>;
@@ -190,6 +191,7 @@ interface AccountState {
     syncCurrentFromClient: () => Promise<void>;
     updateAccountTags: (accountId: string, tags: string[]) => Promise<Account>;
     updateAccountNotes: (accountId: string, update: string | AccountNoteUpdate) => Promise<Account>;
+    updateAccountEgressProxy: (accountId: string, egressProxyUrl: string | null) => Promise<Account>;
 }
 
 export const useAccountStore = create<AccountState>()(
@@ -201,11 +203,11 @@ export const useAccountStore = create<AccountState>()(
       loading: false,
       error: null,
 
-      fetchAccounts: async ({ background = false } = {}) => {
+      fetchAccounts: async ({ background = false, fresh = false, allowEmpty = false, throwOnError = false } = {}) => {
           const now = Date.now();
           
           // 如果正在请求中，且距离上次请求不足 DEBOUNCE_MS，复用现有 Promise
-          if (fetchAccountsPromise && now - fetchAccountsLastTime < DEBOUNCE_MS) {
+          if (!fresh && fetchAccountsPromise && now - fetchAccountsLastTime < DEBOUNCE_MS) {
               return fetchAccountsPromise;
           }
           
@@ -221,7 +223,7 @@ export const useAccountStore = create<AccountState>()(
                   if (requestId !== fetchAccountsSeq) {
                       return;
                   }
-                  if (accounts.length === 0 && get().accounts.length > 0 && !allowNextEmptyAccountList) {
+                  if (accounts.length === 0 && get().accounts.length > 0 && !allowEmpty && !allowNextEmptyAccountList) {
                       console.warn('[AccountStore] 忽略异常空账号列表，保留本地缓存账号');
                       set({ loading: false, error: null });
                       return;
@@ -233,6 +235,7 @@ export const useAccountStore = create<AccountState>()(
                       return;
                   }
                   set({ error: String(e), loading: false });
+                  if (throwOnError) throw e;
               } finally {
                   if (requestId === fetchAccountsSeq) {
                       allowNextEmptyAccountList = false;
@@ -249,27 +252,31 @@ export const useAccountStore = create<AccountState>()(
           return fetchAccountsPromise;
       },
 
-      fetchCurrentAccount: async (runtimeTarget) => {
+      fetchCurrentAccount: async (runtimeTarget, { fresh = false, allowEmpty = false } = {}) => {
           const target = resolveRuntimeTarget(runtimeTarget);
           const now = Date.now();
           
           // 防抖：复用正在进行的请求
           if (
-              fetchCurrentPromises[target] &&
+              !fresh && fetchCurrentPromises[target] &&
               now - (fetchCurrentLastTimes[target] ?? 0) < DEBOUNCE_MS
           ) {
               return fetchCurrentPromises[target];
           }
           
           fetchCurrentLastTimes[target] = now;
+          const requestId = (fetchCurrentSeq[target] ?? 0) + 1;
+          fetchCurrentSeq[target] = requestId;
           
           fetchCurrentPromises[target] = (async () => {
               try {
                   const account = await accountService.getCurrentAccount(target);
+                  if (requestId !== fetchCurrentSeq[target]) return;
                   if (
                       !account &&
                       get().currentAccountsByTarget[target] &&
                       get().accounts.length > 0 &&
+                      !allowEmpty &&
                       !allowNextEmptyCurrentAccountByTarget[target]
                   ) {
                       console.warn(`[AccountStore] 忽略异常空当前账号，保留本地缓存当前账号: ${target}`);
@@ -287,10 +294,12 @@ export const useAccountStore = create<AccountState>()(
               } catch (e) {
                   console.error('Failed to fetch current account:', e);
               } finally {
-                  allowNextEmptyCurrentAccountByTarget[target] = false;
-                  setTimeout(() => {
-                      fetchCurrentPromises[target] = undefined;
-                  }, 100);
+                  if (requestId === fetchCurrentSeq[target]) {
+                      allowNextEmptyCurrentAccountByTarget[target] = false;
+                      setTimeout(() => {
+                          if (requestId === fetchCurrentSeq[target]) fetchCurrentPromises[target] = undefined;
+                      }, 100);
+                  }
               }
           })();
           
@@ -564,6 +573,26 @@ export const useAccountStore = create<AccountState>()(
         await emitAccountsChanged({ platformId: 'antigravity', accountId: account.id, reason: 'note' });
         return account;
     },
+
+    updateAccountEgressProxy: async (accountId: string, egressProxyUrl: string | null) => {
+        const account = await accountService.updateAntigravityAccountEgressProxy(accountId, egressProxyUrl);
+        set((state) => ({
+            accounts: state.accounts.map((item) => item.id === account.id ? account : item),
+            currentAccount: state.currentAccount?.id === account.id ? account : state.currentAccount,
+            currentAccountsByTarget: {
+                antigravity:
+                    state.currentAccountsByTarget.antigravity?.id === account.id
+                        ? account
+                        : state.currentAccountsByTarget.antigravity,
+                antigravity_ide:
+                    state.currentAccountsByTarget.antigravity_ide?.id === account.id
+                        ? account
+                        : state.currentAccountsByTarget.antigravity_ide,
+            },
+        }));
+        await emitAccountsChanged({ platformId: 'antigravity', accountId: account.id, reason: 'egress_proxy' });
+        return account;
+    },
   }),
   {
     name: ACCOUNTS_STORE_KEY,
@@ -608,3 +637,18 @@ export const useAccountStore = create<AccountState>()(
     },
   }
 ));
+
+const currentTargets = ['antigravity', 'antigravity_ide'] as const;
+
+export async function refreshAfterAntigravityDeletion() {
+  const store = useAccountStore.getState();
+  const previous = store.currentAccountsByTarget;
+  await store.fetchAccounts({ background: true, fresh: true, allowEmpty: true });
+  for (const target of currentTargets) {
+    await store.fetchCurrentAccount(target, { fresh: true, allowEmpty: true });
+    const accountId = useAccountStore.getState().currentAccountsByTarget[target]?.id ?? null;
+    if (accountId !== (previous[target]?.id ?? null)) {
+      await emitCurrentAccountChanged({ platformId: target, accountId, reason: 'delete' });
+    }
+  }
+}

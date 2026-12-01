@@ -817,6 +817,35 @@ export const CLAUDE_DESKTOP_GATEWAY_PROVIDER_PRESETS: readonly ClaudeDesktopGate
       { supports1m: true },
     ),
   },
+  {
+    id: 'onomeo',
+    name: 'onomeo',
+    baseUrls: ['https://onomeo.com'],
+    authScheme: 'bearer',
+    connectionMode: 'local_mapping',
+    website: 'https://onomeo.com',
+    apiKeyUrl: 'https://onomeo.com/dashboard',
+    modelMappings: roleMappedRoutes(
+      'claude-sonnet-5.5',
+      'claude-opus-5.5',
+      'claude-haiku-5.5',
+    ),
+  },
+  {
+    id: 'llmtr',
+    name: 'LLMTR',
+    baseUrls: ['https://llmtr.com'],
+    authScheme: 'bearer',
+    connectionMode: 'local_mapping',
+    website: 'https://llmtr.com',
+    apiKeyUrl: 'https://llmtr.com/dashboard/keys',
+    modelMappings: roleMappedRoutes(
+      'anthropic/claude-sonnet-5.5',
+      'anthropic/claude-opus-5.5',
+      'anthropic/claude-haiku-5.5',
+      { supports1m: true },
+    ),
+  },
 ];
 
 export function getDefaultClaudeDesktopGatewayProviderPresetId(): string {

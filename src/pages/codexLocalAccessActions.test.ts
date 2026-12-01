@@ -49,6 +49,7 @@ function harness(file: string, name: string, enabled: boolean, confirmResult = t
     fetchCurrentAccount: async () => {}, refreshApiServiceCurrent: async () => {},
     runAction: async (action: () => Promise<void>) => { await action(); return true; },
     presentWindowsOperationError: () => false,
+    resetTestChat() {},
   };
   return { action: handler(file, name, context), calls, state, next };
 }

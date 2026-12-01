@@ -218,25 +218,51 @@ pub(super) async fn start_qoder_instance(
     instance_id: String,
     switch_account_id: Option<String>,
 ) -> Result<InstanceProfileView, String> {
-    let operation = QODER_LIFECYCLE
-        .try_lock()
-        .map_err(|_| "QODER_INSTANCE_BUSY")?;
-    let target = tauri::async_runtime::spawn_blocking(move || {
-        QoderStartTarget::load(&instance_id, switch_account_id)
+    let initial = prepare_qoder_start_target(&instance_id, switch_account_id.as_deref()).await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _operation = QODER_LIFECYCLE
+            .try_lock()
+            .map_err(|_| "QODER_INSTANCE_BUSY")?;
+        let current = initial.reload(&instance_id, switch_account_id)?;
+        current.start()
     })
     .await
-    .map_err(|error| format!("QODER_START_WORKER_FAILED: {}", error))??;
+    .map_err(|error| format!("QODER_START_WORKER_FAILED: {error}"))?
+}
 
-    if let Some(id) = target.bind_account_id.as_deref() {
+async fn prepare_qoder_start_target(
+    instance_id: &str,
+    switch_account_id: Option<&str>,
+) -> Result<QoderStartTarget, String> {
+    let target_id = instance_id.to_owned();
+    let initial = tauri::async_runtime::spawn_blocking(move || QoderStartTarget::load(&target_id))
+        .await
+        .map_err(|error| format!("QODER_START_WORKER_FAILED: {error}"))??;
+    let explicit_binding = switch_account_id.filter(|_| initial.profile.is_none());
+    if let Some(id) = explicit_binding.or(initial.bind_account_id.as_deref()) {
         modules::qoder_oauth::prepare_account_for_switch(id).await?;
     }
+    Ok(initial)
+}
 
+pub(super) async fn switch_qoder_ide_only(account_id: String) -> Result<(), String> {
+    let initial = prepare_qoder_start_target(DEFAULT_INSTANCE_ID, Some(&account_id)).await?;
     tauri::async_runtime::spawn_blocking(move || {
-        let _operation = operation;
-        target.start()
+        let _operation = QODER_LIFECYCLE
+            .try_lock()
+            .map_err(|_| "QODER_INSTANCE_BUSY")?;
+        let target = initial.reload(DEFAULT_INSTANCE_ID, Some(account_id))?;
+        let root = Path::new(&target.user_data_dir);
+        if !is_profile_initialized(&target.user_data_dir) || !modules::vscode_inject::qoder_storage_ready(root)? {
+            return Err(format!("QODER_PROFILE_UNINITIALIZED: {}", root.display()));
+        }
+        if resolve_running_pid(target.last_pid, None).is_some() {
+            return Err("QODER_CLIENT_RUNNING: ide".into());
+        }
+        target.write_bound_account()
     })
     .await
-    .map_err(|error| format!("QODER_START_WORKER_FAILED: {}", error))?
+    .map_err(|error| format!("QODER_START_WORKER_FAILED: {error}"))?
 }
 
 struct QoderStartTarget {
@@ -248,8 +274,21 @@ struct QoderStartTarget {
     change_default_binding: bool,
 }
 
+pub(crate) fn initialize_qoder_ide(instance_id: Option<&str>) -> Result<(), String> {
+    let _operation = QODER_LIFECYCLE.try_lock().map_err(|_| "QODER_INSTANCE_BUSY")?;
+    let target = QoderStartTarget::load(instance_id.unwrap_or(DEFAULT_INSTANCE_ID))?;
+    let match_dir = target.profile.as_ref().map(|_| target.user_data_dir.as_str());
+    if let Some(pid) = resolve_running_pid(target.last_pid, match_dir) {
+        return modules::process::focus_process_pid(pid)
+            .map(|_| ())
+            .map_err(|error| error.to_string());
+    }
+    target.launch(&modules::process::parse_extra_args(&target.extra_args))?;
+    Ok(())
+}
+
 impl QoderStartTarget {
-    fn load(instance_id: &str, switch_account_id: Option<String>) -> Result<Self, String> {
+    fn load(instance_id: &str) -> Result<Self, String> {
         let executable = modules::process::resolve_qoder_launch_path()?;
         let store = modules::qoder_instance::load_instance_store()?;
         if instance_id == DEFAULT_INSTANCE_ID {
@@ -260,8 +299,8 @@ impl QoderStartTarget {
                 profile: None,
                 user_data_dir: root.to_string_lossy().into_owned(),
                 extra_args: settings.extra_args,
-                change_default_binding: switch_account_id.is_some(),
-                bind_account_id: switch_account_id.or(settings.bind_account_id),
+                change_default_binding: false,
+                bind_account_id: settings.bind_account_id,
                 last_pid: settings.last_pid,
             });
         }
@@ -291,6 +330,21 @@ impl QoderStartTarget {
         })
     }
 
+    fn reload(self, instance_id: &str, switch_account_id: Option<String>) -> Result<Self, String> {
+        let mut current = Self::load(instance_id)?;
+        if current.bind_account_id != self.bind_account_id
+            || current.user_data_dir != self.user_data_dir
+            || current.last_pid != self.last_pid
+        {
+            return Err("QODER_INSTANCE_BUSY".into());
+        }
+        if let Some(id) = switch_account_id.filter(|_| current.profile.is_none()) {
+            current.bind_account_id = Some(id);
+            current.change_default_binding = true;
+        }
+        Ok(current)
+    }
+
     fn launch(&self, args: &[String]) -> Result<u32, String> {
         if self.profile.is_some() || modules::qoder_paths::user_data_override(args).is_some() {
             let args = modules::qoder_paths::without_user_data_override(args.to_vec());
@@ -309,38 +363,23 @@ impl QoderStartTarget {
         let root = Path::new(&self.user_data_dir);
         let match_dir = self.profile.as_ref().map(|_| self.user_data_dir.as_str());
 
-        if self.bind_account_id.is_some() && !modules::vscode_inject::qoder_storage_ready(root)? {
-            if resolve_running_pid(self.last_pid, match_dir).is_none() {
-                self.launch(&args)?;
-            }
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
-            while !is_profile_initialized(&self.user_data_dir)
-                || !modules::vscode_inject::qoder_storage_ready(root)?
-            {
-                if std::time::Instant::now() >= deadline {
-                    return Err(format!("QODER_PROFILE_UNINITIALIZED: {}", root.display()));
-                }
-                std::thread::sleep(std::time::Duration::from_millis(250));
-            }
-        }
+        let _initialization = if self.bind_account_id.is_some() {
+            let id = self.profile.as_ref().map_or("ide", |profile| profile.id.as_str());
+            modules::client_initialization::prepare(
+                "qoder", id,
+                || Ok(modules::client_initialization::state_db_ready(root)?
+                    && modules::vscode_inject::client_secret_storage_ready("qoder", root)?),
+                || {
+                    if resolve_running_pid(self.last_pid, match_dir).is_none() {
+                        self.launch(&args)?;
+                    }
+                    Ok(())
+                },
+            )?
+        } else { None };
 
         modules::process::close_qoder_instances(std::slice::from_ref(&self.user_data_dir), 20)?;
-        if let Some(account_id) = self.bind_account_id.as_deref() {
-            modules::qoder_account::inject_to_qoder_for_user_data_dir(
-                &self.user_data_dir,
-                account_id,
-            )?;
-            if self.profile.is_none() {
-                if self.change_default_binding {
-                    modules::qoder_instance::update_default_settings(
-                        Some(Some(account_id.to_string())),
-                        None,
-                        Some(false),
-                    )?;
-                }
-                modules::provider_current_state::set_current_account_id("qoder", Some(account_id))?;
-            }
-        }
+        self.write_bound_account()?;
 
         let running_pid = self
             .launch(&args)
@@ -390,6 +429,23 @@ impl QoderStartTarget {
             is_default: true,
             follow_local_account: false,
         })
+    }
+
+    fn write_bound_account(&self) -> Result<(), String> {
+        if let Some(account_id) = self.bind_account_id.as_deref() {
+            modules::qoder_account::inject_to_qoder_for_user_data_dir(&self.user_data_dir, account_id)?;
+            if self.profile.is_none() {
+                if self.change_default_binding {
+                    modules::qoder_instance::update_default_settings(
+                        Some(Some(account_id.to_string())),
+                        None,
+                        Some(false),
+                    )?;
+                }
+                modules::provider_current_state::set_current_account_id("qoder", Some(account_id))?;
+            }
+        }
+        Ok(())
     }
 }
 

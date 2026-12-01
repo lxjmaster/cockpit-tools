@@ -9,6 +9,7 @@ struct IdeProfile {
     extra_args: String,
     last_pid: Option<u32>,
     bind_account: bool,
+    bind_account_id: Option<String>,
 }
 
 fn load_profile(instance_id: &str) -> Result<IdeProfile, String> {
@@ -19,6 +20,7 @@ fn load_profile(instance_id: &str) -> Result<IdeProfile, String> {
             extra_args: settings.extra_args,
             last_pid: settings.last_pid,
             bind_account: settings.bind_account_id.is_some(),
+            bind_account_id: settings.bind_account_id,
         });
     }
     let profile = instance::load_instance_store()?
@@ -31,6 +33,7 @@ fn load_profile(instance_id: &str) -> Result<IdeProfile, String> {
         extra_args: profile.extra_args,
         last_pid: profile.last_pid,
         bind_account: profile.bind_account_id.is_some(),
+        bind_account_id: profile.bind_account_id,
     })
 }
 
@@ -69,9 +72,18 @@ pub(crate) async fn antigravity_ide_needs_initialization(
 #[tauri::command]
 pub(crate) async fn initialize_antigravity_ide(instance_id: String) -> Result<(), String> {
     let permit = account::try_begin_antigravity_switch(&account::ANTIGRAVITY_SWITCH_GATE)?;
+    let profile = tokio::task::spawn_blocking({
+        let instance_id = instance_id.clone();
+        move || load_profile(&instance_id)
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    let egress_proxy_url = match profile.bind_account_id.as_deref() {
+        Some(id) => crate::modules::antigravity_proxy::launch_url(id).await?,
+        None => None,
+    };
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let profile = load_profile(&instance_id)?;
         let default = instance_id == DEFAULT_INSTANCE_ID;
         let directory = profile.directory.to_string_lossy();
         let target_dir = (!default).then_some(directory.as_ref());
@@ -80,7 +92,11 @@ pub(crate) async fn initialize_antigravity_ide(instance_id: String) -> Result<()
             return Ok(());
         }
         let args = process::parse_extra_args(&profile.extra_args);
-        let pid = process::start_antigravity_with_args(target_dir.unwrap_or(""), &args)?;
+        let pid = process::start_antigravity_with_args_proxy(
+            target_dir.unwrap_or(""),
+            &args,
+            egress_proxy_url.as_deref(),
+        )?;
         if default {
             instance::update_default_pid(Some(pid))?;
         } else {

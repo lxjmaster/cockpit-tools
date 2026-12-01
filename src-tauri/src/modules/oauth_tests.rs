@@ -165,6 +165,7 @@ fn refresh_preserves_metadata_and_accepts_a_replacement_refresh_token() {
         token_type: "Bearer".into(),
         refresh_token: refresh_token.map(str::to_owned),
         id_token: None,
+        scope: None,
         oauth_client_key: Some(DEFAULT_OAUTH_CLIENT_KEY.into()),
     };
     let rotated = build_refreshed_token(&current, response(Some("new-refresh")));

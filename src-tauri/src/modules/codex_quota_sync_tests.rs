@@ -25,23 +25,16 @@ fn active_refresh_accelerates_at_low_quota_and_ignores_absent_windows() {
 }
 
 #[test]
-fn completed_background_refresh_requests_a_check_only_for_fresh_quota() {
+fn completed_background_refresh_releases_in_flight_slot_and_tracks_failures() {
     let mut state = RefreshState { in_flight: true, ..RefreshState::default() };
-    let mut checks = 0;
-    finish_active_refresh("account", Some(&mut state), Err("CODEX_QUOTA_SYNC_DEFERRED".into()), || {
-        checks += 1;
-    });
+    finish_active_refresh("account", Some(&mut state), Err("CODEX_QUOTA_SYNC_DEFERRED".into()));
     assert!(!state.in_flight);
     assert_eq!(state.failures, 1);
-    assert_eq!(checks, 0);
 
     state.in_flight = true;
-    finish_active_refresh("account", Some(&mut state), Ok(quota(5, 90)), || {
-        checks += 1;
-    });
+    finish_active_refresh("account", Some(&mut state), Ok(quota(5, 90)));
     assert!(!state.in_flight);
     assert_eq!(state.failures, 0);
-    assert_eq!(checks, 1);
 }
 
 #[test]
@@ -267,4 +260,48 @@ fn quota_event_serialization_contains_no_credentials() {
     assert!(json.get("access_token").is_none());
     assert_eq!(json["quota"]["hourly_percentage"], 30);
     assert!(serde_json::to_value(config::UserConfig::default()).unwrap().get("codex_quota_sync_enabled").is_none());
+}
+
+#[test]
+fn discover_skips_account_store_when_codex_platform_is_disabled() {
+    let _lock = crate::modules::test_support::env_lock()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    const KEY: &str = "COCKPIT_TOOLS_TEST_DATA_DIR";
+    struct Restore(Option<std::ffi::OsString>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(value) => std::env::set_var(KEY, value),
+                None => std::env::remove_var(KEY),
+            }
+        }
+    }
+    let _restore = Restore(std::env::var_os(KEY));
+    std::env::set_var(KEY, dir.path());
+
+    std::fs::write(
+        dir.path().join("tray_layout.json"),
+        serde_json::json!({
+            "disabledPlatformIds": ["codex", "codex_api_service"]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let discovery = tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(discover())
+        .expect("disabled discovery should succeed without scanning the account store");
+    assert!(discovery.profiles.is_empty());
+    assert!(discovery.probes.is_empty());
+    assert!(discovery.running.is_empty());
+    assert!(discovery.runtime.is_none());
+    // list_accounts() on a missing index starts [Codex Account][Repair] and
+    // creates the accounts directory. That must not happen while disabled.
+    assert!(
+        !dir.path().join("codex_accounts").exists(),
+        "quota discovery must not create or repair the Codex account store when the platform is disabled"
+    );
 }

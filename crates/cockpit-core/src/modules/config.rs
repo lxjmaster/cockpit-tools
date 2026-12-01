@@ -7,6 +7,32 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, RwLock};
 
+#[path = "antigravity_launch_preferences.rs"]
+mod antigravity_launch_preferences;
+pub use antigravity_launch_preferences::{AntigravityDesktopLayout, AntigravityDesktopPermission};
+
+fn deserialize_enum_or_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned + Default,
+{
+    Ok(parse_persisted_enum(String::deserialize(deserializer)?).unwrap_or_default())
+}
+
+fn parse_persisted_enum<T: serde::de::DeserializeOwned>(value: String) -> Option<T> {
+    let deserializer = serde::de::value::StringDeserializer::<serde::de::value::Error>::new(value);
+    match T::deserialize(deserializer) {
+        Ok(value) => Some(value),
+        Err(_) => {
+            crate::modules::logger::log_warn(&format!(
+                "持久化数据包含未知枚举值，使用字段默认值: type={}",
+                std::any::type_name::<T>()
+            ));
+            None
+        }
+    }
+}
+
 /// 默认 WebSocket 端口
 pub const DEFAULT_WS_PORT: u16 = 19528;
 /// 默认网页查询服务端口
@@ -132,10 +158,13 @@ pub struct UserConfig {
     #[serde(default = "default_trae_auto_refresh")]
     pub trae_solo_cn_auto_refresh_minutes: i32,
     /// 窗口关闭行为
-    #[serde(default = "default_close_behavior")]
+    #[serde(default = "default_close_behavior", deserialize_with = "deserialize_enum_or_default")]
     pub close_behavior: CloseWindowBehavior,
     /// 窗口最小化行为（macOS）
-    #[serde(default = "default_minimize_behavior")]
+    #[serde(
+        default = "default_minimize_behavior",
+        deserialize_with = "deserialize_enum_or_default",
+    )]
     pub minimize_behavior: MinimizeWindowBehavior,
     /// 是否隐藏 Dock 图标（macOS）
     #[serde(default = "default_hide_dock_icon")]
@@ -221,6 +250,17 @@ pub struct UserConfig {
     /// Qoder 启动路径（为空则使用默认路径）
     #[serde(default = "default_qoder_app_path")]
     pub qoder_app_path: String,
+    #[serde(default)]
+    pub qoder_desktop_app_path: String,
+    /// Qoder CN 启动路径（为空则使用自动探测）
+    #[serde(default = "default_qoder_cn_app_path")]
+    pub qoder_cn_app_path: String,
+    #[serde(default)]
+    pub qoder_cn_ide_path: String,
+    #[serde(default)]
+    pub qoder_cn_cli_path: String,
+    #[serde(default)]
+    pub qoder_cli_path: String,
     /// Trae 启动路径（为空则使用默认路径）
     #[serde(default = "default_trae_app_path")]
     pub trae_app_path: String,
@@ -281,6 +321,12 @@ pub struct UserConfig {
     /// Antigravity 切号是否启用“本地落盘 + 扩展无感”且不重启
     #[serde(default = "default_antigravity_dual_switch_no_restart_enabled")]
     pub antigravity_dual_switch_no_restart_enabled: bool,
+    #[serde(default)]
+    pub antigravity_desktop_chinese_enabled: bool,
+    #[serde(default, deserialize_with = "deserialize_enum_or_default")]
+    pub antigravity_desktop_layout: AntigravityDesktopLayout,
+    #[serde(default, deserialize_with = "deserialize_enum_or_default")]
+    pub antigravity_desktop_permission: AntigravityDesktopPermission,
     /// 是否启用自动切号
     #[serde(default = "default_auto_switch_enabled")]
     pub auto_switch_enabled: bool,
@@ -628,6 +674,9 @@ fn default_codebuddy_cn_app_path() -> String {
 fn default_qoder_app_path() -> String {
     String::new()
 }
+fn default_qoder_cn_app_path() -> String {
+    String::new()
+}
 fn default_trae_app_path() -> String {
     String::new()
 }
@@ -851,6 +900,11 @@ impl Default for UserConfig {
             codebuddy_share_sessions_on_switch: default_codebuddy_share_sessions_on_switch(),
             codebuddy_cn_app_path: default_codebuddy_cn_app_path(),
             qoder_app_path: default_qoder_app_path(),
+            qoder_desktop_app_path: String::new(),
+            qoder_cn_app_path: default_qoder_cn_app_path(),
+            qoder_cn_ide_path: String::new(),
+            qoder_cn_cli_path: String::new(),
+            qoder_cli_path: String::new(),
             trae_app_path: default_trae_app_path(),
             trae_solo_app_path: default_trae_app_path(),
             trae_cn_app_path: default_trae_app_path(),
@@ -877,6 +931,9 @@ impl Default for UserConfig {
             codex_preserve_verified_external_bridge: false,
             antigravity_dual_switch_no_restart_enabled:
                 default_antigravity_dual_switch_no_restart_enabled(),
+            antigravity_desktop_chinese_enabled: false,
+            antigravity_desktop_layout: AntigravityDesktopLayout::default(),
+            antigravity_desktop_permission: AntigravityDesktopPermission::default(),
             auto_switch_enabled: default_auto_switch_enabled(),
             auto_switch_threshold: default_auto_switch_threshold(),
             auto_switch_scope_mode: default_auto_switch_scope_mode(),
@@ -1807,6 +1864,31 @@ pub fn init_server_status(actual_port: u16) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn config_unknown_enum_values_fall_back_without_losing_other_preferences() {
+        let fields = [
+            "close_behavior",
+            "minimize_behavior",
+            "antigravity_desktop_layout",
+            "antigravity_desktop_permission",
+        ];
+        let defaults = serde_json::to_value(UserConfig::default()).unwrap();
+        let mut persisted = serde_json::json!({"language": "fr"});
+        for field in fields {
+            persisted[field] = serde_json::json!("future_variant");
+        }
+        let config: UserConfig = serde_json::from_value(persisted.clone()).unwrap();
+        let saved = serde_json::to_value(config).unwrap();
+        assert_eq!(saved["language"], "fr");
+        for field in fields {
+            assert_eq!(saved[field], defaults[field], "{field}");
+        }
+
+        persisted["close_behavior"] = serde_json::json!("quit");
+        let known: UserConfig = serde_json::from_value(persisted).unwrap();
+        assert_eq!(known.close_behavior, super::CloseWindowBehavior::Quit);
+    }
+
     #[test]
     fn codex_refresh_scope_legacy_defaults_and_explicit_empty_round_trip() {
         let defaults = UserConfig::default();

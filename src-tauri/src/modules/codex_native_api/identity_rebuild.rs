@@ -635,13 +635,46 @@ pub(super) fn merge_checkpoint(previous: Vec<Value>, incoming: &[Value]) -> Opti
         return Some(incoming.to_vec());
     }
     // Incremental input may only finish pending tools or append a fresh user turn.
-    // An assistant/tool-call prefix could be truncated full history, not a delta.
+    // Assistant/reasoning/tool-call items could be truncated or diverged full history, not a delta.
     if incoming.iter().any(|item| {
         item.get("role").and_then(Value::as_str) == Some("assistant")
             || matches!(
                 item.get("type").and_then(Value::as_str),
-                Some("function_call")
+                Some(
+                    "function_call"
+                        | "custom_tool_call"
+                        | "local_shell_call"
+                        | "reasoning"
+                        | "compaction"
+                        | "web_search_call"
+                        | "tool_search_call"
+                        | "mcp_call"
+                        | "computer_call"
+                        | "image_generation_call"
+                        | "code_interpreter_call"
+                )
             )
+    }) {
+        return None;
+    }
+    // Never concatenate a tool output whose call_id already has an output in the checkpoint.
+    let existing_outputs: HashSet<(&str, &str)> = previous
+        .iter()
+        .filter_map(|item| {
+            let kind = item.get("type").and_then(Value::as_str)?;
+            if !matches!(kind, "function_call_output" | "custom_tool_call_output") {
+                return None;
+            }
+            let call_id = item.get("call_id").and_then(Value::as_str)?;
+            Some((kind, call_id))
+        })
+        .collect();
+    if incoming.iter().any(|item| {
+        item.get("type")
+            .and_then(Value::as_str)
+            .filter(|kind| matches!(*kind, "function_call_output" | "custom_tool_call_output"))
+            .zip(item.get("call_id").and_then(Value::as_str))
+            .is_some_and(|pair| existing_outputs.contains(&pair))
     }) {
         return None;
     }
@@ -1088,7 +1121,18 @@ impl IdentityStore {
             std::borrow::Cow::Owned(replay) => (replay, Some(Arc::new(transcript))),
         };
         let mut upstream_headers = headers.clone();
-        let mut upstream_body = body.clone();
+        let mut upstream_body = match body.as_object() {
+            Some(fields) => {
+                let mut copy = serde_json::Map::with_capacity(fields.len());
+                for (key, value) in fields {
+                    if key != "input" {
+                        copy.insert(key.clone(), value.clone());
+                    }
+                }
+                Value::Object(copy)
+            }
+            None => body.clone(),
+        };
         if !context.portable_body {
             for item in &mut fresh_input {
                 item.as_object_mut().unwrap().remove("id");
@@ -1302,6 +1346,24 @@ fn evict_hot_cache(transaction: &Transaction<'_>) -> Result<(), ServiceError> {
 impl RequestIdentity {
     pub(crate) fn requires_forwarding_account_pin(&self) -> bool {
         self.forwarding && !self.opaque.is_empty()
+    }
+
+    /// Every upstream reference in the request is detached from owner binding:
+    /// replayable encrypted content, or turn/parent anchors already detached
+    /// because the body carries the complete conversation inline. The durable
+    /// binding is advisory for such a body, and a 409 pin rejection may fall
+    /// back to another account instead of stranding the conversation.
+    pub(crate) fn replay_without_owner(&self) -> bool {
+        !self.requires_forwarding_account_pin()
+            && self.opaque.iter().all(|reference| {
+                reference.kind == "encrypted"
+                    || (reference.kind == "turn_state"
+                        && self
+                            .detached_turn_states
+                            .iter()
+                            .any(|detached| detached.digest == reference.digest))
+                    || (reference.kind == "parent_response" && self.detached_parent)
+            })
     }
 
     pub(crate) fn start_rebuild_generation(&mut self, plan: &Plan) {

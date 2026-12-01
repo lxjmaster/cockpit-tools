@@ -16,7 +16,7 @@ use crate::modules::{codebuddy_cli, logger, t3code_app_injection};
 
 pub(super) const BORROWED_PATH: &str = "COCKPIT_T3_RUNTIME_PATH";
 
-fn managed_antigravity_runtime(state_dir: &Path) -> Option<PathBuf> {
+pub(crate) fn managed_antigravity_runtime(state_dir: &Path) -> Option<PathBuf> {
     let platform = match std::env::consts::OS {
         "macos" => "darwin",
         "windows" => "win32",
@@ -368,10 +368,13 @@ async fn sync_and_refresh(
     Err(live::message("switchBusy"))
 }
 
-pub async fn install_antigravity_runtime(provider_id: &str) -> Result<(), String> {
+pub async fn install_antigravity_runtime(
+    provider_id: &str,
+    t3_instance_id: Option<String>,
+) -> Result<(), String> {
     let id = provider_id.to_owned();
     let (t3_id, state_dir) = tokio::task::spawn_blocking(move || {
-        let (t3_id, state_dir) = resolve_state_dir_for_t3_instance(None)?;
+        let (t3_id, state_dir) = resolve_state_dir_for_t3_instance(t3_instance_id.as_deref())?;
         let settings = read_t3_settings_json(&state_dir)?;
         let entry = &settings["providerInstances"][&id];
         if entry["driver"] != DRIVER_ANTIGRAVITY && !(id == DRIVER_ANTIGRAVITY && entry.is_null()) {

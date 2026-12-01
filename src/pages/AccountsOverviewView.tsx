@@ -1,3 +1,8 @@
+import { useState } from 'react';
+import { AccountRecycleBinModal } from '../components/AccountRecycleBinModal';
+import { AccountRecycleJob } from '../components/AccountRecycleJob';
+import { useAccountStore } from '../stores/useAccountStore';
+import { emitAccountsChanged } from '../utils/accountSyncEvents';
 import { LOCAL_HISTORY_TIMEOUT } from '../hooks/useLocalHistory';
 import { createPortal } from 'react-dom';
 import { Plus, RefreshCw, Upload, Trash2, Rocket, X, Globe, KeyRound, Database, Plug, Copy, Check, LayoutGrid, List, Search, CircleAlert, Info, RotateCw, History, ArrowDownWideNarrow, ArrowUp, ArrowDown, Wrench, Rows3, GripVertical, Eye, EyeOff, BookOpen, FileUp, ExternalLink, FolderOpen, FolderPlus, FileText, ChevronDown } from 'lucide-react';
@@ -12,6 +17,7 @@ import { ModalErrorMessage } from '../components/ModalErrorMessage';
 import { MfaQuickCodeSelect } from '../components/MfaQuickCodeSelect';
 import { ANTIGRAVITY_RESET_SORT_PREFIX } from '../utils/antigravityAccountSort';
 import { OverviewTabsHeader } from '../components/OverviewTabsHeader';
+import { AntigravityCommonSettings } from '../components/antigravity/AntigravityDesktopSettings';
 import { AntigravityTokenUsageSummary } from '../components/antigravity/AntigravityTokenUsageSummary';
 import { FileCorruptedModal } from '../components/FileCorruptedModal';
 import { AccountSelectionToolbar } from '../components/AccountSelectionToolbar';
@@ -209,6 +215,7 @@ export function AccountsOverviewView(props: AccountsOverviewViewProps) {
     switchHistoryError,
     switchHistoryMigrating,
     refreshSwitchHistory,
+    recycleJob,
     t,
     tagDeleteConfirm,
     tagDeleteConfirmError,
@@ -227,9 +234,26 @@ export function AccountsOverviewView(props: AccountsOverviewViewProps) {
     viewMode,
     wakeupRunning,
   } = props;
+  const [recycleBinOpen, setRecycleBinOpen] = useState(false);
+  const recycleBinButton = (
+    <button type="button" className="btn btn-secondary" onClick={() => setRecycleBinOpen(true)}>
+      <Trash2 size={14} /><span>{t('common.recycleBin.title')}</span>
+    </button>
+  );
 
   return (
     <>
+      {recycleBinOpen && (
+        <AccountRecycleBinModal
+          platform="antigravity"
+          maskAccountText={maskAccountText}
+          onClose={() => setRecycleBinOpen(false)}
+          onRestored={async () => {
+            await useAccountStore.getState().fetchAccounts({ background: true, fresh: true, throwOnError: true });
+            await emitAccountsChanged({ platformId: 'antigravity', reason: 'restore' });
+          }}
+        />
+      )}
       <main className="main-content accounts-page">
         <OverviewTabsHeader
           active="overview"
@@ -453,6 +477,8 @@ export function AccountsOverviewView(props: AccountsOverviewViewProps) {
           </div>
         </div>
 
+        <AntigravityCommonSettings />
+
         {(accounts.length > 0 || grouping.groups.length > 0) && (
           <AccountSelectionToolbar
             selectedCount={selected.size}
@@ -463,6 +489,7 @@ export function AccountsOverviewView(props: AccountsOverviewViewProps) {
             grouping={grouping}
             accounts={accounts}
             selectedIds={Array.from(selected)}
+            alwaysActions={recycleBinButton}
             actions={(
               <>
                 <button
@@ -481,8 +508,9 @@ export function AccountsOverviewView(props: AccountsOverviewViewProps) {
                 <button
                   className="btn btn-danger icon-only"
                   onClick={handleBatchDelete}
-                  title={`${t('common.delete')} (${selected.size})`}
-                  aria-label={`${t('common.delete')} (${selected.size})`}
+                  disabled={selected.size === 0}
+                  title={`${t('common.recycleBin.move')} (${selected.size})`}
+                  aria-label={`${t('common.recycleBin.move')} (${selected.size})`}
                 >
                   <Trash2 size={14} />
                 </button>
@@ -504,6 +532,17 @@ export function AccountsOverviewView(props: AccountsOverviewViewProps) {
               <X size={14} />
             </button>
           </div>
+        )}
+
+        {recycleJob.job && (
+          <AccountRecycleJob
+            batchDeleteJob={recycleJob.job}
+            batchDeleteBusy={recycleJob.busy}
+            handlePauseBatchDelete={recycleJob.pause}
+            handleResumeBatchDelete={recycleJob.resume}
+            handleRetryFailedBatchDelete={recycleJob.retry}
+            handleClearBatchDelete={recycleJob.clear}
+          />
         )}
 
         {/* 内容区域 */}
@@ -529,6 +568,7 @@ export function AccountsOverviewView(props: AccountsOverviewViewProps) {
                 <Plus size={18} />
                 {t('accounts.empty.btn')}
               </button>
+              {recycleBinButton}
               <button
                 className="btn btn-secondary"
                 onClick={() => onNavigate?.('manual')}
@@ -542,6 +582,7 @@ export function AccountsOverviewView(props: AccountsOverviewViewProps) {
           <div className="empty-state">
             <h3>{t('accounts.noMatch.title')}</h3>
             <p>{t('accounts.noMatch.desc')}</p>
+            {recycleBinButton}
           </div>
         ) : viewMode === 'grid' ? (
           renderGridView()
@@ -1027,6 +1068,7 @@ export function AccountsOverviewView(props: AccountsOverviewViewProps) {
                             )}
                             <span
                               className={`tier-badge ${tierBadge.className}`}
+                              title={tierBadge.rawTier || tierBadge.label}
                             >
                               {tierBadge.label}
                             </span>
@@ -1316,7 +1358,7 @@ export function AccountsOverviewView(props: AccountsOverviewViewProps) {
         >
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
-              <h2>{t('common.confirm')}</h2>
+              <h2>{t('common.recycleBin.move')}</h2>
               <button
                 className="modal-close"
                 onClick={() => {
@@ -1331,7 +1373,7 @@ export function AccountsOverviewView(props: AccountsOverviewViewProps) {
             </div>
             <div className="modal-body">
               <ModalErrorMessage message={deleteConfirmError} scrollKey={deleteConfirmErrorScrollKey} />
-              <p>{deleteConfirm.message}</p>
+              <p>{t('common.recycleBin.confirmMove', { count: deleteConfirm.ids.length })}</p>
             </div>
             <div className="modal-footer">
               <button
@@ -1349,7 +1391,7 @@ export function AccountsOverviewView(props: AccountsOverviewViewProps) {
                 onClick={confirmDelete}
                 disabled={deleting}
               >
-                {t('common.confirm')}
+                {deleting ? t('common.processing') : t('common.recycleBin.move')}
               </button>
             </div>
           </div>
@@ -1430,7 +1472,7 @@ export function AccountsOverviewView(props: AccountsOverviewViewProps) {
                 <div className="modal-header">
                   <h2>{t('modals.quota.title')}</h2>
                   <div className="badges">
-                    <span className={`pill ${tierClass}`}>{tierBadge.label}</span>
+                    <span className={`pill ${tierClass}`} title={tierBadge.rawTier || tierBadge.label}>{tierBadge.label}</span>
                   </div>
                   <button
                     className="modal-close"

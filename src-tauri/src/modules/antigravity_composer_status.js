@@ -8,6 +8,7 @@
   const controlSelector = 'button, a[href], input, [role="button"], [role="combobox"]';
   const viewSelector = '[data-testid="conversation-view"][data-cascade-id]';
   const root = { settings };
+  const lifecycle = new AbortController();
   window.__cockpitAntigravityComposer = root;
 
   const style = document.createElement('style');
@@ -45,7 +46,8 @@
     const footer = footers[0];
     const picker = footer.querySelector(pickerSelector);
     const model = picker.getAttribute('data-model-label')?.trim() ||
-      picker.innerText?.replace(/\s+/g, ' ').trim() || null;
+      picker.innerText?.replace(/\s+/g, ' ').trim() ||
+      picker.textContent?.replace(/\s+/g, ' ').trim() || null;
     for (let pane = footer.parentElement; pane && pane !== document.body; pane = pane.parentElement) {
       const views = [...pane.querySelectorAll(viewSelector)].filter(view => !view.closest(sidePanel) && visible(view));
       if (!views.length) continue;
@@ -72,7 +74,7 @@
         'x-codeium-csrf-token': token,
       },
       body: JSON.stringify(args),
-      signal: AbortSignal.timeout(4000),
+      signal: AbortSignal.any([lifecycle.signal, AbortSignal.timeout(4000)]),
     });
     if (!response.ok) throw new Error(String(response.status));
     return response.json();
@@ -121,7 +123,7 @@
         }, currentToken);
         const count = Number(result.numTotalGeneratorMetadata ?? result.trajectory?.generatorMetadata?.length);
         if (!Number.isSafeInteger(count) || count < 0) return;
-        offset = Math.max(0, count - 4);
+        offset = Math.max(0, count - 12);
       }
       const result = await request('GetCascadeTrajectoryGeneratorMetadata', {
         cascadeId: session.id, generatorMetadataOffset: offset, includeMessages: false,
@@ -129,10 +131,11 @@
       if (session !== active || currentToken !== token) return;
       const metadata = result.generatorMetadata ?? [];
       if (!Array.isArray(metadata)) return;
-      session.offset = !metadata.length && offset > 0 ? null : Math.max(0, offset + metadata.length - 4);
+      session.offset = !metadata.length && offset > 0 ? null : Math.max(0, offset + metadata.length - 12);
       const { context, speed, hasCompletedSample } = data.sessionMetrics(metadata, quota.status, session.model);
       if (context) session.metrics.context = context;
-      if (hasCompletedSample) session.metrics.speed = speed;
+      if (speed) session.metrics.speed = speed;
+      else if (hasCompletedSample && !session.metrics.speed) session.metrics.speed = null;
       scheduleRender();
     } catch {
       // The page can briefly restart or rotate authentication. Keep this chat's last sample.
@@ -158,7 +161,8 @@
     const session = scope?.id && scope.model ? scope : null;
     if (session?.id === active?.id && session?.model === active?.model) return;
     if (!details.hidden) setOpen(false, false);
-    active = session ? { id: session.id, model: session.model, offset: null, metrics: {} } : null;
+    const prevMetrics = session && session.id === active?.id ? active.metrics : {};
+    active = session ? { id: session.id, model: session.model, offset: null, metrics: prevMetrics } : null;
     nextMetadata = 0;
   }
 
@@ -219,15 +223,14 @@
   }
 
   function renderDetails(windows, contextUsage, speed) {
-    const { title: text, quota, unknown, noData, resetsAt, context: contextLabel,
+    const { title: text, quota, unknown, noData, locale, context: contextLabel,
       responseSpeed, overallSpeed, streamingSpeed, firstResponse } = root.settings;
     details.setAttribute('aria-label', text);
     title.textContent = text;
     close.textContent = root.settings.close;
     const pairs = windows.length ? windows.map(window => {
-      const reset = window.reset && new Date(window.reset);
-      const time = reset && Number.isFinite(reset.valueOf()) ? ' · ' + resetsAt + ' ' + reset.toLocaleString() : '';
-      return [periodLabel(window.period) || quota, window.percent + '%' + time];
+      const remaining = data.formatQuotaReset(window.reset, locale);
+      return [periodLabel(window.period) || quota, window.percent + '%' + (remaining ? ' · ' + remaining : '')];
     }) : [[quota, unknown]];
     const formatSpeed = rate => Number.isFinite(rate) ? number.format(rate) + ' tok/s' : noData;
     pairs.push([contextLabel, contextUsage.amount ?? noData],
@@ -269,12 +272,17 @@
     const windows = data.quotaWindows(quota.summary, quota.status, scope.model).slice(0, 2);
     const { context, speed } = active?.metrics ?? {};
     const contextUsage = formatContextUsage(context?.used, context?.max, root.settings, true);
-    const speedTooltip = speed
-      ? `${root.settings.responseSpeed}\n${number.format(speed.outputTokens)} ${root.settings.token} / ${duration.format(speed.elapsedSeconds)} s`
-      : `${root.settings.responseSpeed} · ${root.settings.noData}`;
+    const hasStreamingSpeed = Number.isFinite(speed?.streamingRate);
+    const hasResponseSpeed = Number.isFinite(speed?.rate);
+    const displayRate = hasStreamingSpeed ? speed.streamingRate : hasResponseSpeed ? speed.rate : null;
+    const speedTooltip = hasStreamingSpeed
+      ? `${root.settings.streamingSpeed}\n${number.format(speed.totalTokens)} ${root.settings.token} / ${duration.format(speed.streamingSeconds)} s`
+      : hasResponseSpeed
+        ? `${root.settings.responseSpeed}\n${number.format(speed.outputTokens)} ${root.settings.token} / ${duration.format(speed.elapsedSeconds)} s`
+        : `${root.settings.streamingSpeed} · ${root.settings.noData}`;
     const values = windows.map(window => ['quota', periodLabel(window.period), window.percent + '%', quotaTone(window.percent)]);
     values.push(['context', '', contextUsage],
-      ['speed', '', speed ? number.format(speed.rate) + ' tok/s' : null, null, speedTooltip]);
+      ['speed', '', displayRate !== null ? number.format(displayRate) + ' tok/s' : null, null, speedTooltip]);
     const text = JSON.stringify(values);
     if (lastText !== text) {
       capsule.replaceChildren(...values.map(args => metric(...args)));
@@ -295,11 +303,11 @@
   }
 
   function scheduleRender() {
-    if (scheduled) return;
+    if (scheduled || lifecycle.signal.aborted) return;
     scheduled = true;
     requestAnimationFrame(() => {
       scheduled = false;
-      render();
+      if (!lifecycle.signal.aborted) render();
     });
   }
 
@@ -315,29 +323,41 @@
 
   capsule.addEventListener('click', () => setOpen(details.hidden));
   close.addEventListener('click', () => setOpen(false));
+  const listenerOptions = { signal: lifecycle.signal };
+  const captureOptions = { ...listenerOptions, capture: true };
   window.addEventListener('pointerdown', event => {
     if (details.hidden) return;
     const path = event.composedPath();
     if (!path.includes(details) && !path.includes(capsule)) setOpen(false, false);
-  }, true);
+  }, captureOptions);
   details.addEventListener('keydown', event => {
     if (event.key === 'Escape') {
       event.preventDefault();
       setOpen(false);
     }
   });
-  window.addEventListener('resize', scheduleRender);
-  window.addEventListener('scroll', scheduleRender, true);
-  new MutationObserver(records => {
-    const watched = footerSelector + ', ' + viewSelector;
+  window.addEventListener('resize', scheduleRender, listenerOptions);
+  window.addEventListener('scroll', scheduleRender, captureOptions);
+  const watched = footerSelector + ', ' + viewSelector;
+  const mutations = new MutationObserver(records => {
     if (records.some(record => {
       if (record.type === 'attributes') return record.target.matches?.(watched + ', ' + pickerSelector);
       if (record.target.closest?.(footerSelector)) return true;
       return [...record.addedNodes, ...record.removedNodes].some(node =>
         node.nodeType === Node.ELEMENT_NODE && (node.matches(watched) || node.querySelector(watched)));
     })) scheduleRender();
-  }).observe(document.body, { childList: true, subtree: true, attributes: true,
+  });
+  mutations.observe(document.body, { childList: true, subtree: true, attributes: true,
     attributeFilter: ['data-model-label', 'data-cascade-id', 'aria-hidden'] });
+  root.dispose = () => {
+    lifecycle.abort();
+    layout.disconnect();
+    mutations.disconnect();
+    capsule.remove();
+    details.remove();
+    style.remove();
+    delete window.__cockpitAntigravityComposer;
+  };
   root.refresh = updatedSettings => {
     root.settings = updatedSettings;
     tick();
