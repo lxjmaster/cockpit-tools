@@ -185,8 +185,9 @@ export function useCodexAccountsOAuthController(context: Pick<ReturnType<typeof 
     const [apiModelCatalogInput, setApiModelCatalogInput] = useState("");
     const [apiModelContextWindowsInput, setApiModelContextWindowsInput] =
       useState<Record<string, string>>({});
-    const [apiSyncModelCatalogToCodex, setApiSyncModelCatalogToCodex] =
-      useState(false);
+    const [apiSyncModelCatalogToCodexChoice, setApiSyncModelCatalogToCodex] =
+      useState<boolean | undefined>();
+    const [apiSyncModelCatalogToApiService, setApiSyncModelCatalogToApiService] = useState(false);
     const [apiModelCatalogFetching, setApiModelCatalogFetching] = useState(false);
     const [apiModelCatalogError, setApiModelCatalogError] = useState<
       string | null
@@ -357,11 +358,14 @@ export function useCodexAccountsOAuthController(context: Pick<ReturnType<typeof 
         selectedSponsorApiProviderTemplate?.wireApi,
       ],
     );
-    useEffect(() => {
-      if (!apiModelCatalogSyncAvailable) {
-        setApiSyncModelCatalogToCodex(false);
-      }
-    }, [apiModelCatalogSyncAvailable]);
+    const existingApiKeyAccount = apiKeyInput.trim()
+      ? accounts.find(account => isCodexApiKeyAccount(account) && account.openai_api_key?.trim() === apiKeyInput.trim())
+      : undefined;
+    const apiSyncModelCatalogToCodex = apiModelCatalogSyncAvailable && (
+      apiSyncModelCatalogToCodexChoice
+      ?? existingApiKeyAccount?.api_sync_model_catalog_to_codex
+      ?? (apiModelCatalogDraft.length > 0)
+    );
     const quickSwitchAccount = useMemo(
       () =>
         quickSwitchAccountId
@@ -763,7 +767,8 @@ export function useCodexAccountsOAuthController(context: Pick<ReturnType<typeof 
           [];
         setApiModelCatalogInput(defaultModels.join("\n"));
         setApiModelContextWindowsInput({});
-        setApiSyncModelCatalogToCodex(false);
+        setApiSyncModelCatalogToCodex(undefined);
+        setApiSyncModelCatalogToApiService(false);
         setApiModelCatalogFetching(false);
         setApiModelCatalogError(null);
       }
@@ -2129,6 +2134,7 @@ export function useCodexAccountsOAuthController(context: Pick<ReturnType<typeof 
     apiModelContextWindowsInput,
     apiProviderPresetExplicitlySelectedRef,
     apiProviderPresetId,
+    apiSyncModelCatalogToApiService,
     apiSyncModelCatalogToCodex,
     boundLocalAccessOAuthAccount,
     buildApiProviderPayload,
@@ -2235,6 +2241,7 @@ export function useCodexAccountsOAuthController(context: Pick<ReturnType<typeof 
     setApiModelCatalogInput,
     setApiModelContextWindowsInput,
     setApiProviderPresetId,
+    setApiSyncModelCatalogToApiService,
     setApiSyncModelCatalogToCodex,
     setCustomSortDropTargetId,
     setCustomSortOrder,

@@ -142,7 +142,7 @@ const dialogs = [
   },
   {
     name: 'shared provider editor', source: editorSource, visibility: 'showModal', submit: 'handleSaveProvider',
-    ready: { saving: false }, blocked: [{ saving: true }],
+    ready: { saving: false, modelCatalogFetching: false }, blocked: [{ saving: true }, { modelCatalogFetching: true }],
   },
 ];
 

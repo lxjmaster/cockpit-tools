@@ -2,11 +2,11 @@ import { resolveOpenAIUsageConfig, resolveAccountUsageBaseUrl, isOpenAIOfficialU
 import { prepareCodexServiceJoins } from "../utils/codexServiceJoin";
 import { scrollElementIntoView } from "../utils/reducedMotion";
 import { chatGptPlanErrorKey, listChatGptPlanAccounts } from "../services/chatgptPlanService";
-import { canChooseCodexServiceAuthorization } from "../utils/codexAccountServiceNavigation";
+import { canChooseCodexServiceAuthorization, CODEX_EDIT_API_KEY_ACCOUNT_EVENT, takeCodexEditApiKeyAccount } from "../utils/codexAccountServiceNavigation";
 import { resolveCodexAccountDisplayName } from "../utils/codexAccountDisplayName";
 import { isCodexRemoteGateway } from '../utils/codexRemotePresentation';
 import { listenSafely as listen } from "../utils/tauriEventListener";
-import { useState, useEffect, useMemo, useCallback, useRef, type ReactElement } from "react";
+import { useState, useEffect, useMemo, useCallback, type ReactElement } from "react";
 import { RefreshCw, CircleAlert, Eye, EyeOff, Link2 } from "lucide-react";
 import * as codexService from "../services/codexService";
 import { readCodexAccountForEditing, useCodexAccountStore } from "../stores/useCodexAccountStore";
@@ -50,11 +50,11 @@ import { customProviderUsageBinding, customProviderUsageForRequest } from "../ut
 import { resolveCodexModelProviderForApiKey } from "../utils/codexModelProviderKeyConfig";
 import { buildCodexModelProviderAccountSnapshot, mergeCodexModelProviderCredentialInput } from "../utils/codexModelProviderAccountSync";
 import { CODEX_API_KEY_USAGE_REFRESHED_EVENT, readCodexApiKeyUsageCache, writeCodexApiKeyUsageCache, type CodexApiKeyUsageState } from "../services/codexApiKeyUsageRefreshService";
-import { isModelProviderUsageUnavailableError, isRelayBalanceDisabledError, listModelProviderModels } from "../services/modelProviderUsageService";
+import { isModelProviderUsageUnavailableError, isRelayBalanceDisabledError } from "../services/modelProviderUsageService";
 import { prefetchCodexLaunchModels } from "../services/codexLaunchModelDiscovery";
 import { upsertSavedMfaRecords } from "../services/mfaRecoveryService";
 import md5 from "blueimp-md5";
-import { CODEX_BATCH_IMPORT_SESSION_STORAGE_KEY, DEFAULT_CODEX_API_BASE_URL, inferCodexAccountProviderMode, isRelayApiProviderTemplateId, isSameHttpBaseUrl, joinFilePath, maskCodexApiKey, normalizeHttpBaseUrl, normalizePathForCompare, OPENAI_OFFICIAL_PRESET_ID, parseApiModelCatalogText, parseOAuthQuotaReservePercent, persistLastCodexCliWorkingDir, readLastCodexCliWorkingDir, sanitizeCodexCliInstanceName, type CodexCliInstanceDraft, type CodexCliLaunchModalState, type OAuthBindingQuotaReserveFieldErrors } from "./codexAccountsControllerModel";
+import { CODEX_BATCH_IMPORT_SESSION_STORAGE_KEY, DEFAULT_CODEX_API_BASE_URL, inferCodexAccountProviderMode, isRelayApiProviderTemplateId, isSameHttpBaseUrl, joinFilePath, maskCodexApiKey, normalizeHttpBaseUrl, normalizePathForCompare, OPENAI_OFFICIAL_PRESET_ID, parseOAuthQuotaReservePercent, persistLastCodexCliWorkingDir, readLastCodexCliWorkingDir, sanitizeCodexCliInstanceName, type CodexCliInstanceDraft, type CodexCliLaunchModalState, type OAuthBindingQuotaReserveFieldErrors } from "./codexAccountsControllerModel";
 import { useCodexApiKeyUsageFormatting } from "./codexApiKeyUsageFormatting";
 import { renderCodexApiKeyUsagePanel } from "./codexApiKeyUsagePanel";
 import type { CodexAccountsAccessControllerContext } from "./codexAccountsAccessControllerContract";
@@ -76,6 +76,7 @@ export function useCodexAccountsAccessController(context: CodexAccountsAccessCon
     apiModelContextWindowsInput,
     apiProviderPresetExplicitlySelectedRef,
     apiProviderPresetId,
+    apiSyncModelCatalogToApiService,
     apiSyncModelCatalogToCodex,
     assignCodexAccountsToTargetGroup,
     batchImportBusy,
@@ -148,11 +149,9 @@ export function useCodexAccountsAccessController(context: CodexAccountsAccessCon
     setApiKeyInputVisible,
     setApiKeyUsageMap,
     setApiModelCatalogError,
-    setApiModelCatalogFetching,
     setApiModelCatalogInput,
     setApiModelContextWindowsInput,
     setApiProviderPresetId,
-    setApiSyncModelCatalogToCodex,
     setBatchImportBusy,
     setBatchImportCheckQuota,
     setBatchImportError,
@@ -2099,9 +2098,6 @@ export function useCodexAccountsAccessController(context: CodexAccountsAccessCon
         setNewManagedProviderNameInput("");
         setApiModelCatalogInput((preset.modelCatalog ?? []).join("\n"));
         setApiModelContextWindowsInput({});
-        if (providerId === OPENAI_OFFICIAL_PRESET_ID) {
-          setApiSyncModelCatalogToCodex(false);
-        }
       },
       [selectedManagedProviderApiKey, sponsorApiProviderTemplates],
     );
@@ -2202,57 +2198,6 @@ export function useCodexAccountsAccessController(context: CodexAccountsAccessCon
       wireApi: selectedManagedProvider?.wireApi ?? sponsorApiProviderTemplates.find(template => template.id === apiProviderPresetId)?.wireApi,
     }).wireApi;
     const apiModelFetchAuthScheme = selectedManagedProvider?.authScheme ?? "x-api-key";
-    const apiModelFetchKey = JSON.stringify([apiBaseUrlInput.trim(), effectiveApiKeyInput, apiModelFetchWireApi, apiModelFetchAuthScheme]);
-    const modelFetchState = useRef({ add: 0, edit: 0, addKey: "", editKey: "" });
-    modelFetchState.current.addKey = apiModelFetchKey;
-    useEffect(() => { setApiModelCatalogFetching(false); }, [apiModelFetchKey]);
-
-    const handleFetchApiModelCatalog = useCallback(async () => {
-      const apiKey = effectiveApiKeyInput;
-      const baseUrl = apiBaseUrlInput.trim() || DEFAULT_CODEX_API_BASE_URL;
-      if (!apiKey || !baseUrl) {
-        setApiModelCatalogError(
-          t(
-            "codex.api.modelCatalog.fetchCredentialsRequired",
-            "请先填写 API Key 和 Base URL。",
-          ),
-        );
-        return;
-      }
-      setApiModelCatalogFetching(true);
-      setApiModelCatalogError(null);
-      const requestId = ++modelFetchState.current.add;
-      const requestKey = apiModelFetchKey;
-      const isCurrent = () => modelFetchState.current.add === requestId && modelFetchState.current.addKey === requestKey;
-      try {
-        const result = await listModelProviderModels({ baseUrl, apiKey, wireApi: apiModelFetchWireApi, authScheme: apiModelFetchAuthScheme });
-        if (!isCurrent()) return;
-        const models = parseApiModelCatalogText(
-          result.models.map((model) => model.id).join("\n"),
-        );
-        if (models.length === 0) {
-          setApiModelCatalogError(
-            t(
-              "codex.api.modelCatalog.fetchEmpty",
-              "上游未返回可用模型，已保留当前列表。",
-            ),
-          );
-          return;
-        }
-        setApiModelCatalogInput(models.join("\n"));
-      } catch (error) {
-        if (!isCurrent()) return;
-        setApiModelCatalogError(
-          t("codex.api.modelCatalog.fetchFailed", {
-            defaultValue: "获取上游模型失败：{{error}}",
-            error: String(error).replace(/^Error:\s*/, ""),
-          }),
-        );
-      } finally {
-        if (isCurrent()) setApiModelCatalogFetching(false);
-      }
-    }, [apiBaseUrlInput, effectiveApiKeyInput, apiModelFetchKey, apiModelFetchWireApi, apiModelFetchAuthScheme, t]);
-
     const applyApiKeyFunPrefill = useCallback(
       (request: ApiKeyFunPrefillPayload) => {
         if (request.target !== "codex") return;
@@ -2525,6 +2470,8 @@ export function useCodexAccountsAccessController(context: CodexAccountsAccessCon
         ),
         apiModelCatalog: apiModelCatalogDraft,
         apiModelContextWindows: parsedWindows.windows,
+        apiWireApi: apiModelFetchWireApi,
+        apiAuthScheme: apiModelFetchWireApi === "anthropic" ? apiModelFetchAuthScheme : selectedManagedProvider?.authScheme,
       };
 
       page.setAddStatus("loading");
@@ -2557,6 +2504,7 @@ export function useCodexAccountsAccessController(context: CodexAccountsAccessCon
               website: providerPayload.sponsorTemplate?.website,
               apiKeyUrl: providerPayload.sponsorTemplate?.apiKeyUrl,
               wireApi: providerPayload.apiWireApi,
+              authScheme: providerPayload.apiAuthScheme,
               supportsWebsockets: providerPayload.apiSupportsWebsockets,
               integrationType: providerPayload.sponsorTemplate?.integrationType,
             }));
@@ -2590,7 +2538,8 @@ export function useCodexAccountsAccessController(context: CodexAccountsAccessCon
           finalProviderPayload.apiSupportsWebsockets,
           apiSyncModelCatalogToCodex,
           parsedWindows.windows,
-          selectedManagedProvider?.authScheme,
+          finalProviderPayload.apiAuthScheme,
+          apiSyncModelCatalogToApiService,
         );
         prefetchCodexLaunchModels(account);
         await fetchAccounts();
@@ -3306,6 +3255,19 @@ export function useCodexAccountsAccessController(context: CodexAccountsAccessCon
       }, setEditingApiKeyCredentialsId, error => setApiKeyEditorReadError(error ?
         t('messages.actionFailed', { action: t('common.apiKeyAccount'), error: String(error) }) : null));
     }, [loadApiKeyEditor, setEditingApiKeyCredentialsId, t]);
+    useEffect(() => {
+      const openRequestedEditor = async () => {
+        const accountId = takeCodexEditApiKeyAccount();
+        if (!accountId) return;
+        const account = codexAccountsRef.current.find(item => item.id === accountId)
+          ?? (await codexService.listCodexAccounts().catch(() => [])).find(item => item.id === accountId);
+        if (account) openApiKeyCredentialsModal(account);
+      };
+      window.addEventListener(CODEX_EDIT_API_KEY_ACCOUNT_EVENT, openRequestedEditor);
+      void openRequestedEditor();
+      return () => window.removeEventListener(CODEX_EDIT_API_KEY_ACCOUNT_EVENT, openRequestedEditor);
+    }, [codexAccountsRef, openApiKeyCredentialsModal]);
+
   return {
     activeLaunchPreviewAccount,
     apiKeyEditorRead,
@@ -3342,7 +3304,8 @@ export function useCodexAccountsAccessController(context: CodexAccountsAccessCon
     handleDismissBatchImportTask,
     handleExecuteCodexCli,
     handleExecuteLaunchPreview,
-    handleFetchApiModelCatalog,
+    apiModelFetchWireApi,
+    apiModelFetchAuthScheme,
     handleImportFromFiles,
     handleImportFromLocal,
     handleLaunchCodexCli,

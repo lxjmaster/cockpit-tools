@@ -35,6 +35,7 @@ import {
 } from 'lucide-react';
 import { useEscCloseTopmost } from '../../hooks/useEscClose';
 import { codexBackgroundError } from '../../utils/codexBackgroundError';
+import { describeLocalTaskError } from '../../utils/codexLocalTaskError';
 import { DEFAULT_WAKEUP_MODEL } from '../../utils/codexTestModel';
 import {
   CodexAccount,
@@ -59,6 +60,8 @@ import {
   CodexWakeupReasoningEffort,
   CodexWakeupScheduleKind,
   CodexWakeupTask,
+  CodexLocalTaskResult,
+  WakeupExecutionBackend,
 } from '../../types/codexWakeup';
 import { useCodexWakeupStore } from '../../stores/useCodexWakeupStore';
 import { fromRawWakeupProgressPayload, loadCodexWakeupHistory, loadCodexWakeupPoolAccounts } from '../../services/codexWakeupService';
@@ -81,7 +84,15 @@ import {
 } from '../../utils/privacy';
 import { useWakeupModalFocus } from './useWakeupModalFocus';
 import { useWakeupTaskValidation } from './useWakeupTaskValidation';
-import { getCodexWakeupTaskResult } from './codexWakeupTaskResult';
+import { getCodexLocalTaskResult, getCodexWakeupTaskResult, shouldRetainLocalTaskProgress } from './codexWakeupTaskResult';
+import { CodexLocalTaskFields } from './CodexLocalTaskFields';
+import { CodexLocalRunReconciliation } from './CodexLocalRunReconciliation';
+import {
+  buildLocalTaskConfig,
+  createLocalTaskDraft,
+  validateLocalTaskDraft,
+  type LocalTaskDraft,
+} from './codexLocalTaskForm';
 import { isReducedMotionEnabled } from '../../utils/reducedMotion';
 
 const WAKEUP_ACCOUNT_PAGE_SIZE_OPTIONS = [50, 100, 200] as const;
@@ -117,6 +128,8 @@ interface TaskDraft {
   startupDelayMinutes: string;
   executionMode: 'auto' | 'confirm';
   confirmTimeoutMinutes: number;
+  executionBackend: WakeupExecutionBackend;
+  localExecution: LocalTaskDraft;
 }
 
 interface PresetDraft {
@@ -185,6 +198,7 @@ interface ExecutionRecordState {
   error?: string;
   timestamp?: number;
   durationMs?: number;
+  localResult?: CodexLocalTaskResult;
 }
 
 interface ExecutionSessionState {
@@ -202,6 +216,7 @@ interface ExecutionSessionState {
   taskName?: string;
   running: boolean;
   preview: boolean;
+  localAdmissionPending?: boolean;
   errorText?: string;
   records: ExecutionRecordState[];
 }
@@ -368,6 +383,8 @@ function createEmptyTaskDraft(defaultPreset?: CodexWakeupModelPreset | null): Ta
     startupDelayMinutes: '1',
     executionMode: 'auto',
     confirmTimeoutMinutes: 5,
+    executionBackend: 'api_direct',
+    localExecution: createLocalTaskDraft(),
   };
 }
 
@@ -461,6 +478,8 @@ function buildTaskDraft(
     startupDelayMinutes: String(startupDelayMinutes > 0 ? startupDelayMinutes : 1),
     executionMode: task.execution_mode ?? 'auto',
     confirmTimeoutMinutes: task.confirm_timeout_minutes ?? 5,
+    executionBackend: task.execution_backend ?? 'api_direct',
+    localExecution: { ...createLocalTaskDraft(task.local_execution), followSourceModel: !task.model },
   };
 }
 
@@ -495,6 +514,10 @@ function reasoningEffortLabel(
 }
 
 function executionStatusFromRecord(record: CodexWakeupHistoryItem): ExecutionRecordStatus {
+  if (record.local_result) {
+    if (['queued', 'pending_confirmation', 'preparing'].includes(record.local_result.execution_status)) return 'pending';
+    if (record.local_result.execution_status === 'running') return 'running';
+  }
   return record.success ? 'success' : 'error';
 }
 
@@ -884,7 +907,7 @@ export function CodexWakeupContent({
   openTestRequest = null,
   modalOnly = false,
 }: CodexWakeupContentProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const {
     runtime,
     state,
@@ -916,9 +939,16 @@ export function CodexWakeupContent({
     () => new Set(oauthAccounts.map((account) => account.id)),
     [oauthAccounts],
   );
+  const allAccountIdSet = useMemo(() => new Set(accounts.map((account) => account.id)), [accounts]);
   const resolveTaskAccountIds = useCallback(
-    (task: CodexWakeupTask) => filterExistingWakeupAccountIds(task.account_ids, oauthAccountIdSet),
-    [oauthAccountIdSet],
+    (task: CodexWakeupTask) => {
+      if (task.execution_backend === 'codex_exec') {
+        const source = task.local_execution?.model_source?.kind ?? 'account';
+        return source === 'account'
+          ? filterExistingWakeupAccountIds(task.account_ids, allAccountIdSet) : [source];
+      }
+      return filterExistingWakeupAccountIds(task.account_ids, oauthAccountIdSet);
+    }, [oauthAccountIdSet, allAccountIdSet],
   );
   const modelPresetMap = useMemo(
     () => new Map(state.model_presets.map((preset) => [preset.id, preset])),
@@ -1025,7 +1055,7 @@ export function CodexWakeupContent({
     state.model_presets,
   ]);
 
-  const [notice, setNotice] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
+  const [notice, setNotice] = useState<{ tone: 'success' | 'error' | 'warning'; text: string } | null>(null);
   const [showTaskModal, setShowTaskModal] = useState(false);
   const [taskDraft, setTaskDraft] = useState<TaskDraft>(createEmptyTaskDraft(defaultModelPreset));
   const {
@@ -1077,6 +1107,7 @@ export function CodexWakeupContent({
   const handledOpenTestRequestSignalRef = useRef<number | null>(null);
   const [executionSession, setExecutionSession] = useState<ExecutionSessionState | null>(null);
   const [executionSessionFromHistory, setExecutionSessionFromHistory] = useState(false);
+  const [localStopRequestedRunId, setLocalStopRequestedRunId] = useState<string | null>(null);
   const [executionFilter, setExecutionFilter] = useState<ExecutionRecordFilter>('all');
   const [copiedCommand, setCopiedCommand] = useState<string | null>(null);
   const [showRuntimeGuideModal, setShowRuntimeGuideModal] = useState(false);
@@ -1372,6 +1403,7 @@ export function CodexWakeupContent({
         error: item.error,
         timestamp: item.timestamp,
         durationMs: item.duration_ms,
+        localResult: item.local_result,
       })),
     }),
     [runtime, t],
@@ -1449,8 +1481,10 @@ export function CodexWakeupContent({
       const sameRun = current.runId === payload.run_id;
       const attachPreview =
         current.preview && !!payload.task_id && !!current.taskId && current.taskId === payload.task_id;
+      const attachLocalAdmission = current.localAdmissionPending && !!payload.item?.local_result
+        && !!payload.task_id && current.taskId === payload.task_id;
 
-      if (!sameRun && !attachPreview) {
+      if (!sameRun && !attachPreview && !attachLocalAdmission) {
         return current;
       }
 
@@ -1458,11 +1492,21 @@ export function CodexWakeupContent({
       const records = payload.account_ids ? buildExecutionSession(
         payload.run_id, payload.trigger_type, payload.account_ids, snapshot?.prompt, payload.task_id,
         payload.task_name, snapshot?.model, snapshot?.modelDisplayName, snapshot?.modelReasoningEffort,
-      ).records : current.records;
+      ).records.map((record) => sameRun || attachLocalAdmission
+        ? current.records.find((existing) => existing.accountId === record.accountId) ?? record
+        : record) : current.records;
       const nextRecords = records.map<ExecutionRecordState>((record) => {
         if (payload.current_account_id && record.accountId === payload.current_account_id) {
-          if (payload.phase === 'account_started' && record.status === 'pending') {
-            return { ...record, status: 'running' as const };
+          if (payload.phase === 'account_started') {
+            return {
+              ...record,
+              status: payload.item?.local_result
+                ? executionStatusFromRecord(payload.item)
+                : 'running' as const,
+              localResult: payload.item?.local_result ?? (record.localResult
+                ? { ...record.localResult, execution_status: 'running' }
+                : undefined),
+            };
           }
           if (payload.phase === 'account_completed' && payload.item) {
             return {
@@ -1479,6 +1523,7 @@ export function CodexWakeupContent({
               error: payload.item.error,
               timestamp: payload.item.timestamp,
               durationMs: payload.item.duration_ms,
+              localResult: payload.item.local_result,
               triggerType: payload.item.trigger_type || record.triggerType,
             };
           }
@@ -1576,6 +1621,13 @@ export function CodexWakeupContent({
     if (totalDuration > 0) return totalDuration;
     return undefined;
   }, [executionSession]);
+  const executionLocalDisplay = useMemo(() => {
+    const localResult = executionSession?.records.find((record) => record.localResult)?.localResult;
+    return localResult ? getCodexLocalTaskResult(localResult, t, i18n.language) : undefined;
+  }, [executionSession, i18n.language, t]);
+  const canStopLocalTask = !!executionSession && !executionSession.preview
+    && executionSession.records.some((record) => record.localResult
+      && ['queued', 'pending_confirmation', 'preparing', 'running'].includes(record.localResult.execution_status));
   const executionFilterOptions = useMemo(
     () =>
       executionSession
@@ -1588,13 +1640,17 @@ export function CodexWakeupContent({
             },
             {
               key: 'success' as const,
-              label: t('codex.wakeup.resultsSuccess'),
+              label: executionSession.records.some((record) => record.localResult)
+                ? t('codex.wakeup.local.executionReturned', { defaultValue: i18n.language.startsWith('zh') ? '执行正常返回' : 'Execution returned normally' })
+                : t('codex.wakeup.resultsSuccess'),
               count: executionSession.successCount,
-              tone: 'success' as const,
+              tone: executionSession.records.some((record) => record.localResult) ? 'pending' as const : 'success' as const,
             },
             {
               key: 'error' as const,
-              label: t('codex.wakeup.resultsFailed'),
+              label: executionSession.records.some((record) => record.localResult)
+                ? t('codex.wakeup.local.needsReview', { defaultValue: i18n.language.startsWith('zh') ? '异常或待处理' : 'Exception or attention required' })
+                : t('codex.wakeup.resultsFailed'),
               count: executionSession.failureCount,
               tone: 'error' as const,
             },
@@ -1612,15 +1668,15 @@ export function CodexWakeupContent({
             },
           ]
         : [],
-    [executionCounts.pending, executionCounts.running, executionSession, t],
+    [executionCounts.pending, executionCounts.running, executionSession, i18n.language, t],
   );
   const filterWakeupAccounts = useCallback(
-    (filters: AccountPickerFilters) => {
+    (filters: AccountPickerFilters, local = false) => {
       const query = filters.query.trim().toLowerCase();
       const selectedPlanTypes = new Set(filters.planTypes);
       const selectedTags = new Set(filters.tags.map(normalizeWakeupTag));
 
-      return oauthAccounts.filter((account) => {
+      return (local ? accounts : oauthAccounts).filter((account) => {
         const meta = wakeupAccountMetaMap.get(account.id);
         const email = (meta?.email || account.email || account.id).toLowerCase();
         if (query && !email.includes(query)) {
@@ -1641,11 +1697,11 @@ export function CodexWakeupContent({
         return true;
       });
     },
-    [oauthAccounts, wakeupAccountMetaMap],
+    [accounts, oauthAccounts, wakeupAccountMetaMap],
   );
   const filteredTaskAccounts = useMemo(
-    () => filterWakeupAccounts(taskAccountFilters),
-    [filterWakeupAccounts, taskAccountFilters],
+    () => filterWakeupAccounts(taskAccountFilters, taskDraft.executionBackend === 'codex_exec'),
+    [filterWakeupAccounts, taskAccountFilters, taskDraft.executionBackend],
   );
   const filteredTestAccounts = useMemo(
     () =>
@@ -1796,6 +1852,7 @@ export function CodexWakeupContent({
         onSortByChange: (value: WakeupAccountSortBy) => void;
         onToggleSortDirection: () => void;
       },
+      singleSelection = false,
     ) => (
       <>
         <div className="codex-wakeup-account-filter-toolbar">
@@ -1907,7 +1964,7 @@ export function CodexWakeupContent({
               ? t('codex.wakeup.accountFilterEmpty')
               : t('codex.wakeup.accountFilteredCount', { count: filteredAccounts.length })}
           </span>
-          <button
+          {!singleSelection && <button
             type="button"
             className="btn btn-secondary"
             onClick={onToggleSelectAll}
@@ -1916,7 +1973,7 @@ export function CodexWakeupContent({
             {allSelected
               ? `${t('wakeup.verification.actions.clearSelectedAccounts')} (${filteredAccounts.length})`
               : `${t('wakeup.verification.actions.selectAllAccounts')} (${filteredAccounts.length})`}
-          </button>
+          </button>}
         </div>
       </>
     ),
@@ -2104,11 +2161,11 @@ export function CodexWakeupContent({
   }, [createEmptyTaskDraftWithRememberedModel]);
 
   const openEditTaskModal = useCallback((task: CodexWakeupTask) => {
-    setTaskDraft(buildTaskDraft(task, state.model_presets, oauthAccountIdSet));
+    setTaskDraft(buildTaskDraft(task, state.model_presets, task.execution_backend === 'codex_exec' ? allAccountIdSet : oauthAccountIdSet));
     setTaskModalError(null);
     setTaskAccountFilters(createEmptyAccountPickerFilters());
     setShowTaskModal(true);
-  }, [oauthAccountIdSet, state.model_presets]);
+  }, [allAccountIdSet, oauthAccountIdSet, state.model_presets]);
 
   const openTestModal = useCallback(async () => {
     setTestModalError(null);
@@ -2199,6 +2256,21 @@ export function CodexWakeupContent({
     });
   }, [cancelTestScope, t]);
 
+  const cancelLocalTask = useCallback(async () => {
+    if (!executionSession || !canStopLocalTask || executionSession.localAdmissionPending
+      || localStopRequestedRunId === executionSession.runId) return;
+    const runId = executionSession.runId;
+    setLocalStopRequestedRunId(runId);
+    try {
+      await cancelTestScope(`codex-local-task:${runId}`);
+    } catch (error) {
+      setLocalStopRequestedRunId((current) => current === runId ? null : current);
+      setExecutionSession((current) => current?.runId === runId
+        ? { ...current, errorText: describeLocalTaskError(error, i18n.language) }
+        : current);
+    }
+  }, [canStopLocalTask, cancelTestScope, executionSession, i18n.language, localStopRequestedRunId]);
+
   const closeTestModal = useCallback(() => {
     if (testing) {
       cancelRunningTest();
@@ -2278,18 +2350,38 @@ export function CodexWakeupContent({
       taskValidation.report('name', t('codex.wakeup.taskNameRequired'));
       return;
     }
-    if (!taskDraft.useApiServicePool && taskDraft.accountIds.length === 0) {
+    const local = taskDraft.executionBackend === 'codex_exec';
+    const needsAccount = !local || taskDraft.localExecution.modelSource === 'account';
+    const followModel = local && taskDraft.localExecution.followSourceModel;
+    if (needsAccount && !taskDraft.useApiServicePool && taskDraft.accountIds.length === 0) {
       taskValidation.report('accounts', t('codex.wakeup.taskAccountsRequired'));
       return;
     }
-    if (!selectedTaskPreset) {
+    if (taskDraft.executionBackend === 'codex_exec') {
+      const localError = validateLocalTaskDraft(
+        taskDraft.localExecution, taskDraft.accountIds, taskDraft.useApiServicePool, taskDraft.scheduleKind,
+      );
+      if (localError) {
+        const messages = {
+          oneAccount: ['本地任务必须选择一个账号', 'Select exactly one account for a local task'],
+          quotaReset: ['额度重置计划仅用于 API 唤醒', 'Quota-reset schedules are available only for API wakeups'],
+          workingDirectory: ['请填写本地任务工作目录', 'Enter the local task working directory'],
+          timeout: ['执行超时必须为大于零的整数秒数', 'Execution timeout must be a positive integer number of seconds'],
+        } as const;
+        setTaskModalError(t(`codex.wakeup.local.validation.${localError}`, {
+          defaultValue: messages[localError][i18n.language.startsWith('zh') ? 0 : 1],
+        }));
+        return;
+      }
+    }
+    if (!followModel && !selectedTaskPreset) {
       taskValidation.report('model', t('codex.wakeup.taskModelRequired'));
       return;
     }
-    if (
+    if (!followModel && (
       !taskDraft.modelReasoningEffort ||
-      !selectedTaskPreset.allowed_reasoning_efforts.includes(taskDraft.modelReasoningEffort)
-    ) {
+      !selectedTaskPreset?.allowed_reasoning_efforts.includes(taskDraft.modelReasoningEffort)
+    )) {
       taskValidation.report('reasoning', t('codex.wakeup.taskReasoningEffortRequired'));
       return;
     }
@@ -2320,8 +2412,8 @@ export function CodexWakeupContent({
             )
           : 0
         : undefined;
-    const nextAccountIds = taskDraft.useApiServicePool ? [] : filterExistingWakeupAccountIds(taskDraft.accountIds, oauthAccountIdSet);
-    if (!taskDraft.useApiServicePool && nextAccountIds.length === 0) {
+    const nextAccountIds = !needsAccount || taskDraft.useApiServicePool ? [] : filterExistingWakeupAccountIds(taskDraft.accountIds, local ? allAccountIdSet : oauthAccountIdSet);
+    if (needsAccount && !taskDraft.useApiServicePool && nextAccountIds.length === 0) {
       taskValidation.report('accounts', t('codex.wakeup.taskAccountsRequired'));
       return;
     }
@@ -2330,11 +2422,11 @@ export function CodexWakeupContent({
       name: trimmedName,
       enabled: taskDraft.enabled,
       account_ids: nextAccountIds,
-      use_api_service_pool: taskDraft.useApiServicePool,
+      use_api_service_pool: local ? false : taskDraft.useApiServicePool,
       prompt: taskDraft.prompt.trim() || undefined,
-      model: selectedTaskPreset.model,
-      model_display_name: selectedTaskPreset.name,
-      model_reasoning_effort: taskDraft.modelReasoningEffort || undefined,
+      model: followModel ? undefined : selectedTaskPreset?.model,
+      model_display_name: followModel ? undefined : selectedTaskPreset?.name,
+      model_reasoning_effort: followModel ? undefined : taskDraft.modelReasoningEffort || undefined,
       schedule: {
         kind: taskDraft.scheduleKind,
         daily_time: taskDraft.scheduleKind === 'daily' ? taskDraft.dailyTime : undefined,
@@ -2360,6 +2452,11 @@ export function CodexWakeupContent({
       next_run_at: existingTask?.next_run_at,
       execution_mode: taskDraft.executionMode,
       confirm_timeout_minutes: taskDraft.executionMode === 'confirm' ? taskDraft.confirmTimeoutMinutes : undefined,
+      execution_backend: taskDraft.executionBackend,
+      local_execution: taskDraft.executionBackend === 'codex_exec'
+        ? buildLocalTaskConfig(taskDraft.localExecution)
+        : existingTask?.local_execution,
+      local_result: existingTask?.local_result,
     };
 
     const nextTasks = taskDraft.id
@@ -2370,17 +2467,17 @@ export function CodexWakeupContent({
       setShowTaskModal(false);
       setTaskModalError(null);
     } catch (error) {
-      setTaskModalError(String(error));
+      setTaskModalError(describeLocalTaskError(error, i18n.language));
     }
-  }, [oauthAccountIdSet, persistTasks, selectedTaskPreset, state.tasks, t, taskDraft, taskValidation.report, taskValidation.clear]);
+  }, [i18n.language, allAccountIdSet, oauthAccountIdSet, persistTasks, selectedTaskPreset, state.tasks, t, taskDraft, taskValidation.report, taskValidation.clear]);
 
   const handleRunTask = useCallback(
     async (task: CodexWakeupTask) => {
       let accountIds: string[];
       try {
-        accountIds = task.use_api_service_pool ? await loadCodexWakeupPoolAccounts() : resolveTaskAccountIds(task);
+        accountIds = task.execution_backend !== 'codex_exec' && task.use_api_service_pool ? await loadCodexWakeupPoolAccounts() : resolveTaskAccountIds(task);
       } catch (error) {
-        setNotice({ tone: 'error', text: String(error) });
+        setNotice({ tone: 'error', text: describeLocalTaskError(error, i18n.language) });
         return;
       }
       if (accountIds.length === 0) {
@@ -2391,10 +2488,17 @@ export function CodexWakeupContent({
         return;
       }
       const confirmed = await confirmDialog(
-        t('codex.wakeup.manualRunConfirm', {
-          name: task.name,
-          count: accountIds.length,
-        }),
+        task.execution_backend === 'codex_exec'
+          ? t('codex.wakeup.local.manualRunConfirm', {
+              name: task.name,
+              defaultValue: i18n.language.startsWith('zh')
+                ? '运行“{{name}}”？任务会调用本地工具，并执行其授权范围内的业务动作。'
+                : 'Run “{{name}}”? This task will use local tools and perform the business actions within its authorization.',
+            })
+          : t('codex.wakeup.manualRunConfirm', {
+              name: task.name,
+              count: accountIds.length,
+            }),
         {
           title: t('common.confirm', '确认'),
           kind: 'warning',
@@ -2407,64 +2511,88 @@ export function CodexWakeupContent({
       }
 
       const runId = crypto.randomUUID();
+      setLocalStopRequestedRunId(null);
       setExecutionSessionFromHistory(false);
-      setExecutionSession(
-        buildExecutionSession(
-          runId,
-          'manual_task',
-          accountIds,
-          task.prompt,
-          task.id,
-          task.name,
-          task.model,
-          task.model_display_name,
-          task.model_reasoning_effort,
-        ),
+      const session = buildExecutionSession(
+        runId,
+        'manual_task',
+        accountIds,
+        task.prompt,
+        task.id,
+        task.name,
+        task.model,
+        task.model_display_name,
+        task.model_reasoning_effort,
       );
+      if (task.execution_backend === 'codex_exec') {
+        session.localAdmissionPending = true;
+        session.records = session.records.map((record) => ({
+          ...record,
+          localResult: {
+            execution_status: 'queued',
+            business_status: 'not_evaluated',
+            evidence_level: 'none',
+            tool_count: 0,
+          },
+        }));
+      }
+      setExecutionSession(session);
       try {
         const result = await runTask(task.id, runId);
         refreshHistory();
-        await onRefreshAccounts();
-        setExecutionSession((current) =>
-          current && current.runId === runId
-            ? {
-                ...current,
-                runtime: result.runtime,
-                completed: result.records.length,
-                total: result.records.length,
-                successCount: result.success_count,
-                failureCount: result.failure_count,
-                durationMs: result.records.reduce((sum, item) => sum + (item.duration_ms || 0), 0),
-                running: false,
-                records: current.records.map((record) => {
-                  const matched = result.records.find((item) => item.account_id === record.accountId);
-                  if (!matched) {
-                    return record;
-                  }
-                  return {
-                    ...record,
-                    accountEmail: matched.account_email || record.accountEmail,
-                    accountContextText: matched.account_context_text || record.accountContextText,
-                    status: executionStatusFromRecord(matched),
-                    prompt: matched.prompt || record.prompt,
-                    model: matched.model || record.model,
-                    modelDisplayName: matched.model_display_name || record.modelDisplayName,
-                    modelReasoningEffort:
-                      matched.model_reasoning_effort || record.modelReasoningEffort,
-                    reply: matched.reply,
-                    error: matched.error,
-                    timestamp: matched.timestamp,
-                    durationMs: matched.duration_ms,
-                    triggerType: matched.trigger_type || record.triggerType,
-                  };
-                }),
+        if (task.execution_backend !== 'codex_exec') await onRefreshAccounts();
+        setExecutionSession((current) => {
+          const canonicalRunId = result.run_id || runId;
+          if (!current || (current.runId !== runId && current.runId !== canonicalRunId)) return current;
+          const admitted = { ...current, runId: canonicalRunId, localAdmissionPending: false };
+          if (result.records.some((incoming) => shouldRetainLocalTaskProgress(
+            current.records.find((record) => record.accountId === incoming.account_id)?.localResult,
+            incoming.local_result,
+          ))) return admitted;
+          return {
+            ...admitted,
+            runtime: result.runtime,
+            completed: result.records.filter((record) =>
+              !['pending', 'running'].includes(executionStatusFromRecord(record))).length,
+            total: result.records.length,
+            successCount: result.success_count,
+            failureCount: result.failure_count,
+            durationMs: result.records.reduce((sum, item) => sum + (item.duration_ms || 0), 0),
+            running: false,
+            records: current.records.map((record) => {
+              const matched = result.records.find((item) => item.account_id === record.accountId);
+              if (!matched) {
+                return record;
               }
-            : current,
-        );
+              return {
+                ...record,
+                accountEmail: matched.account_email || record.accountEmail,
+                accountContextText: matched.account_context_text || record.accountContextText,
+                status: executionStatusFromRecord(matched),
+                prompt: matched.prompt || record.prompt,
+                model: matched.model || record.model,
+                modelDisplayName: matched.model_display_name || record.modelDisplayName,
+                modelReasoningEffort:
+                  matched.model_reasoning_effort || record.modelReasoningEffort,
+                reply: matched.reply,
+                error: matched.error,
+                timestamp: matched.timestamp,
+                durationMs: matched.duration_ms,
+                localResult: matched.local_result,
+                triggerType: matched.trigger_type || record.triggerType,
+              };
+            }),
+          };
+        });
+        const localResult = result.records.find((record) => record.local_result)?.local_result;
+        const localDisplay = localResult ? getCodexLocalTaskResult(localResult, t, i18n.language) : undefined;
         setNotice({
-          tone: result.failure_count > 0 ? 'error' : 'success',
-          text:
-            result.failure_count > 0
+          tone: localDisplay
+            ? localDisplay.tone === 'pending' ? 'warning' : localDisplay.tone
+            : result.failure_count > 0 ? 'error' : 'success',
+          text: localDisplay
+            ? localDisplay.summary
+            : result.failure_count > 0
               ? t('codex.wakeup.noticeTaskFinishedWithError', {
                   success: result.success_count,
                   failed: result.failure_count,
@@ -2472,7 +2600,7 @@ export function CodexWakeupContent({
               : t('codex.wakeup.noticeTaskFinished', { count: result.success_count }),
         });
       } catch (error) {
-        const text = String(error);
+        const text = describeLocalTaskError(error, i18n.language);
         setExecutionSession((current) =>
           current && current.runId === runId
             ? { ...current, running: false, errorText: text === 'CODEX_WAKEUP_POOL_EMPTY' ? t('codex.wakeup.taskAccountsApiPoolEmpty') : text }
@@ -2480,7 +2608,7 @@ export function CodexWakeupContent({
         );
       }
     },
-    [buildExecutionSession, onRefreshAccounts, refreshHistory, resolveTaskAccountIds, runTask, t],
+    [buildExecutionSession, i18n.language, onRefreshAccounts, refreshHistory, resolveTaskAccountIds, runTask, t],
   );
 
   const handleRunTest = useCallback(async () => {
@@ -2555,20 +2683,21 @@ export function CodexWakeupContent({
                 if (!matched) {
                   return record;
                 }
-                  return {
-                    ...record,
-                    accountEmail: matched.account_email || record.accountEmail,
-                    accountContextText: matched.account_context_text || record.accountContextText,
-                    status: executionStatusFromRecord(matched),
-                    prompt: matched.prompt || record.prompt,
-                    model: matched.model || record.model,
-                    modelDisplayName: matched.model_display_name || record.modelDisplayName,
-                    modelReasoningEffort:
-                      matched.model_reasoning_effort || record.modelReasoningEffort,
-                    reply: matched.reply,
-                    error: matched.error,
-                    timestamp: matched.timestamp,
+                return {
+                  ...record,
+                  accountEmail: matched.account_email || record.accountEmail,
+                  accountContextText: matched.account_context_text || record.accountContextText,
+                  status: executionStatusFromRecord(matched),
+                  prompt: matched.prompt || record.prompt,
+                  model: matched.model || record.model,
+                  modelDisplayName: matched.model_display_name || record.modelDisplayName,
+                  modelReasoningEffort:
+                    matched.model_reasoning_effort || record.modelReasoningEffort,
+                  reply: matched.reply,
+                  error: matched.error,
+                  timestamp: matched.timestamp,
                   durationMs: matched.duration_ms,
+                  localResult: matched.local_result,
                   triggerType: matched.trigger_type || record.triggerType,
                 };
               }),
@@ -2714,8 +2843,11 @@ export function CodexWakeupContent({
       ) : (
         <div className="wakeup-task-grid">
           {sortedTasks.map((task) => {
-            const lastResult = getCodexWakeupTaskResult(task, t);
+            const lastResult = getCodexWakeupTaskResult(task, t, i18n.language);
             const existingTaskAccountIds = resolveTaskAccountIds(task);
+            const localModelSource = task.execution_backend === 'codex_exec'
+              ? task.local_execution?.model_source?.kind
+              : undefined;
             const accountLabels = existingTaskAccountIds.map((accountId) => {
               const meta = wakeupAccountMetaMap.get(accountId);
               const value = meta?.email || accountMap.get(accountId)?.email || accountId;
@@ -2777,8 +2909,24 @@ export function CodexWakeupContent({
                 </div>
 
                 <div className="wakeup-task-section">
+                  {task.execution_backend === 'codex_exec' && (
+                    <div className="wakeup-task-meta">
+                      <span>{t('codex.wakeup.local.exec', { defaultValue: i18n.language.startsWith('zh') ? '本地工具任务' : 'Local tool task' })}</span>
+                      <span>{task.local_execution?.working_directory}</span>
+                    </div>
+                  )}
                   <div className="wakeup-task-meta wakeup-task-meta-accounts">
-                    <span>{t('codex.wakeup.taskAccountsLabel')}: {task.use_api_service_pool ? t('codex.wakeup.taskAccountsApiPool') : formatSelectionPreview(accountLabels)}</span>
+                    <span>
+                      {localModelSource === 'local_config'
+                        ? t('codex.wakeup.local.nativeSource', {
+                          defaultValue: i18n.language.startsWith('zh') ? '本机 Codex 配置' : 'Local Codex configuration',
+                        })
+                        : localModelSource === 'api_service_pool'
+                          ? t('codex.wakeup.taskAccountsApiPool')
+                          : `${t('codex.wakeup.taskAccountsLabel')}: ${
+                            task.use_api_service_pool ? t('codex.wakeup.taskAccountsApiPool') : formatSelectionPreview(accountLabels)
+                          }`}
+                    </span>
                   </div>
                   {(task.model || task.model_reasoning_effort) && (
                     <div className="wakeup-task-meta wakeup-task-meta-prompt">
@@ -3111,6 +3259,29 @@ export function CodexWakeupContent({
               </div>
 
               <div className="wakeup-form-group">
+                <label htmlFor="codex-task-backend">
+                  {t('codex.wakeup.local.backend', { defaultValue: i18n.language.startsWith('zh') ? '执行方式' : 'Execution backend' })}
+                </label>
+                <select
+                  id="codex-task-backend" className="wakeup-input" value={taskDraft.executionBackend}
+                  onChange={(event) => {
+                    const executionBackend = event.target.value as WakeupExecutionBackend;
+                    setTaskDraft((current) => ({
+                      ...current,
+                      executionBackend,
+                      useApiServicePool: executionBackend === 'codex_exec' ? false : current.useApiServicePool,
+                      accountIds: executionBackend === 'codex_exec' ? current.accountIds.slice(0, 1) : current.accountIds,
+                      scheduleKind: executionBackend === 'codex_exec' && current.scheduleKind === 'quota_reset'
+                        ? 'daily' : current.scheduleKind,
+                    }));
+                  }}
+                >
+                  <option value="api_direct">{t('codex.wakeup.local.api', { defaultValue: i18n.language.startsWith('zh') ? 'API 唤醒' : 'API wakeup' })}</option>
+                  <option value="codex_exec">{t('codex.wakeup.local.exec', { defaultValue: i18n.language.startsWith('zh') ? '本地工具任务' : 'Local tool task' })}</option>
+                </select>
+              </div>
+
+              <div className="wakeup-form-group">
                 <label>{t('common.status')}</label>
                 <div className="wakeup-toggle-group">
                   <button
@@ -3128,10 +3299,17 @@ export function CodexWakeupContent({
                 </div>
               </div>
 
+              {taskDraft.executionBackend === 'codex_exec' && (
+                <CodexLocalTaskFields
+                  value={taskDraft.localExecution}
+                  onChange={(localExecution) => setTaskDraft((current) => ({ ...current, localExecution }))}
+                />
+              )}
+              {(taskDraft.executionBackend !== 'codex_exec' || taskDraft.localExecution.modelSource === 'account') && (
               <div className="wakeup-form-group" data-wakeup-field="accounts" tabIndex={-1}>
                 <label>{t('codex.wakeup.taskAccountsLabel')}</label>
                 {taskValidation.message('accounts')}
-                <div className="wakeup-toggle-group">
+                {taskDraft.executionBackend !== 'codex_exec' && <div className="wakeup-toggle-group">
                   <button type="button" className={`btn btn-secondary ${!taskDraft.useApiServicePool ? 'is-active' : ''}`}
                     onClick={() => setTaskDraft((current) => ({ ...current, useApiServicePool: false }))}>
                     {t('codex.wakeup.taskAccountsManual')}
@@ -3140,11 +3318,15 @@ export function CodexWakeupContent({
                     onClick={() => setTaskDraft((current) => ({ ...current, useApiServicePool: true }))}>
                     {t('codex.wakeup.taskAccountsApiPool')}
                   </button>
-                </div>
+                </div>}
                 {taskDraft.useApiServicePool ? (
                   <p className="wakeup-hint">{t('codex.wakeup.taskAccountsApiPoolHint')}</p>
                 ) : <>
-                <p className="wakeup-hint">{t('codex.wakeup.taskAccountsHint')}</p>
+                <p className="wakeup-hint">
+                  {taskDraft.executionBackend === 'codex_exec'
+                    ? t('codex.wakeup.local.oneAccountHint', { defaultValue: i18n.language.startsWith('zh') ? '每次本地任务只使用一个模型账号，避免重复执行业务动作。' : 'Each local task uses one model account to avoid repeating business actions.' })
+                    : t('codex.wakeup.taskAccountsHint')}
+                </p>
                 {renderAccountPickerFilters(
                   taskAccountFilters,
                   setTaskAccountFilters,
@@ -3165,6 +3347,8 @@ export function CodexWakeupContent({
                         accountIds: Array.from(new Set([...current.accountIds, ...visibleIds])),
                       };
                     }),
+                  undefined,
+                  taskDraft.executionBackend === 'codex_exec',
                 )}
                 {filteredTaskAccounts.length === 0 ? (
                   <div className="codex-wakeup-account-empty">
@@ -3177,7 +3361,9 @@ export function CodexWakeupContent({
                     return renderWakeupAccountOption(account, checked, () =>
                       setTaskDraft((current) => ({
                         ...current,
-                        accountIds: checked
+                        accountIds: current.executionBackend === 'codex_exec'
+                          ? checked ? [] : [account.id]
+                          : checked
                           ? current.accountIds.filter((item) => item !== account.id)
                           : [...current.accountIds, account.id],
                       })),
@@ -3203,7 +3389,9 @@ export function CodexWakeupContent({
                 )}
                 </>}
               </div>
+              )}
 
+              {(taskDraft.executionBackend !== 'codex_exec' || !taskDraft.localExecution.followSourceModel) && (
               <div className="wakeup-form-group">
                 <div className="codex-wakeup-inline-header">
                   <label>{t('codex.wakeup.taskModelLabel')}</label>
@@ -3253,11 +3441,14 @@ export function CodexWakeupContent({
                   <p className="wakeup-hint">{t('codex.wakeup.reasoningEffortEmpty')}</p>
                 ) : null}
               </div>
+              )}
 
               <div className="wakeup-form-group">
                 <label>{t('codex.wakeup.scheduleLabel')}</label>
                 <div className="wakeup-segmented">
-                  {(['daily', 'weekly', 'interval', 'quota_reset', 'startup'] as CodexWakeupScheduleKind[]).map((kind) => (
+                  {(['daily', 'weekly', 'interval', 'quota_reset', 'startup'] as CodexWakeupScheduleKind[])
+                    .filter((kind) => taskDraft.executionBackend !== 'codex_exec' || kind !== 'quota_reset')
+                    .map((kind) => (
                     <button
                       type="button"
                       key={kind}
@@ -3464,7 +3655,9 @@ export function CodexWakeupContent({
               )}
 
               <div className="wakeup-form-group">
-                <label>{t('wakeup.form.executionMode')}</label>
+                <label>{taskDraft.executionBackend === 'codex_exec'
+                  ? t('codex.wakeup.local.startConfirmation', { defaultValue: i18n.language.startsWith('zh') ? '任务开始确认' : 'Task start confirmation' })
+                  : t('wakeup.form.executionMode')}</label>
                 <WakeupSingleSelectDropdown
                   value={taskDraft.executionMode}
                   options={[
@@ -3500,6 +3693,7 @@ export function CodexWakeupContent({
                   </div>
                 </div>
               )}
+
 
               <div className="wakeup-form-group">
                 <label>{t('codex.wakeup.promptLabel')}</label>
@@ -3722,6 +3916,8 @@ export function CodexWakeupContent({
               ) : (
                 <ul className="codex-wakeup-history-run-list">
                   {historyBatches.map((batch) => {
+                    const localResult = batch.records.find((record) => record.local_result)?.local_result;
+                    const localDisplay = localResult ? getCodexLocalTaskResult(localResult, t, i18n.language) : undefined;
                     const badgeClass =
                       batch.triggerType === 'scheduled' ||
                       batch.triggerType === 'quota_reset' ||
@@ -3761,7 +3957,14 @@ export function CodexWakeupContent({
                           </div>
                         </div>
 
-                        <div className="codex-wakeup-history-run-stats">
+                        {localDisplay ? (
+                          <div className="codex-wakeup-history-run-stats">
+                            <span className={`codex-wakeup-history-stat-chip is-${localDisplay.tone === 'pending' ? 'total' : localDisplay.tone}`}>
+                              <span>{localDisplay.summary}</span>
+                            </span>
+                            {localDisplay.accountError && <span>{localDisplay.accountError}</span>}
+                          </div>
+                        ) : <div className="codex-wakeup-history-run-stats">
                           <span className="codex-wakeup-history-stat-chip is-total">
                             <span>{t('codex.wakeup.resultsTotal')}</span>
                             <strong>{batch.total}</strong>
@@ -3774,7 +3977,7 @@ export function CodexWakeupContent({
                             <span>{t('codex.wakeup.resultsFailed')}</span>
                             <strong>{batch.failureCount}</strong>
                           </span>
-                        </div>
+                        </div>}
                       </li>
                     );
                   })}
@@ -3832,11 +4035,11 @@ export function CodexWakeupContent({
                   </div>
                   <div className="codex-wakeup-results-summary-meta">
                     <span>
-                      {executionSession.preview
+                      {executionLocalDisplay?.summary ?? (executionSession.preview
                         ? t('codex.wakeup.executionStatusPending')
                         : executionSession.running
                         ? t('codex.wakeup.executionStatusRunning')
-                        : formatHistoryTimestamp(executionSession.startedAt)}
+                        : formatHistoryTimestamp(executionSession.startedAt))}
                     </span>
                     {!executionSession.running &&
                       !executionSession.preview &&
@@ -3851,11 +4054,11 @@ export function CodexWakeupContent({
                     {executionSession.completed}/{executionSession.total}
                   </strong>
                   <span>
-                    {executionSession.preview
+                    {executionLocalDisplay?.summary ?? (executionSession.preview
                       ? t('codex.wakeup.executionStatusPending')
                       : executionSession.running
                       ? t('codex.wakeup.executionStatusRunning')
-                      : t('codex.wakeup.executionStatusCompleted')}
+                      : t('codex.wakeup.executionStatusCompleted'))}
                   </span>
                 </div>
               </section>
@@ -3932,13 +4135,26 @@ export function CodexWakeupContent({
                   </button>
                 </div>
               )}
+              {!executionSession.preview && !executionSession.running
+                && executionSession.records.some((record) => record.localResult
+                  && ['cancelled', 'timed_out', 'interrupted', 'invalidated'].includes(record.localResult.execution_status)) && (
+                <CodexLocalRunReconciliation
+                  key={executionSession.runId}
+                  runId={executionSession.runId}
+                  onResolved={() => { void loadAll(true); refreshHistory(); }}
+                />
+              )}
               <div className="codex-wakeup-results-list">
                 {filteredExecutionRecords.map((record) => {
                   const maskedEmail = maskAccountText(record.accountEmail);
+                  const localDisplay = record.localResult
+                    ? getCodexLocalTaskResult(record.localResult, t, i18n.language)
+                    : undefined;
+                  const displayTone = localDisplay?.tone ?? record.status;
                   return (
                     <article
                       key={record.id}
-                      className={`codex-wakeup-execution-row is-${record.status}`}
+                      className={`codex-wakeup-execution-row is-${displayTone}`}
                     >
                       <div className="codex-wakeup-execution-row-head">
                         <div>
@@ -3951,9 +4167,9 @@ export function CodexWakeupContent({
                             {triggerLabel(record.triggerType, t)}
                           </span>
                         </div>
-                        <span className={`codex-wakeup-execution-badge is-${record.status}`}>
+                        <span className={`codex-wakeup-execution-badge is-${displayTone}`}>
                           {record.status === 'running' && <RefreshCw size={14} className="loading-spinner" />}
-                          {executionStatusLabel(record.status, t)}
+                          {localDisplay?.summary ?? executionStatusLabel(record.status, t)}
                         </span>
                       </div>
                       {(record.model || record.modelReasoningEffort) && (
@@ -3972,7 +4188,9 @@ export function CodexWakeupContent({
                         </div>
                       )}
                       <p className="codex-wakeup-execution-row-message">
-                        {record.status === 'pending'
+                        {localDisplay
+                          ? localDisplay.accountError || record.reply || localDisplay.summary
+                          : record.status === 'pending'
                           ? t('codex.wakeup.executionPendingDesc')
                           : record.status === 'running'
                             ? t('codex.wakeup.executionRunningDesc')
@@ -3981,6 +4199,12 @@ export function CodexWakeupContent({
                               : record.error ? codexBackgroundError(record.error, t) : t('codex.wakeup.historyUnknownError')}
                       </p>
                       <div className="codex-wakeup-execution-row-meta">
+                        {record.localResult && (
+                          <span>{t('codex.wakeup.local.toolCount', {
+                            defaultValue: i18n.language.startsWith('zh') ? '工具事件：{{count}}' : 'Tool events: {{count}}',
+                            count: record.localResult.tool_count,
+                          })}</span>
+                        )}
                         {record.timestamp && <span>{formatHistoryTimestamp(record.timestamp)}</span>}
                         {record.durationMs !== undefined && <span>{formatDuration(record.durationMs)}</span>}
                       </div>
@@ -3993,6 +4217,17 @@ export function CodexWakeupContent({
               </div>
             </div>
             <div className="modal-footer">
+              {canStopLocalTask && (
+                <button
+                  className="btn btn-secondary"
+                  onClick={() => void cancelLocalTask()}
+                  disabled={executionSession.localAdmissionPending || localStopRequestedRunId === executionSession.runId}
+                >
+                  {localStopRequestedRunId === executionSession.runId
+                    ? t('codex.wakeup.local.stopping', { defaultValue: i18n.language.startsWith('zh') ? '正在停止，等待执行器确认…' : 'Stopping; awaiting executor confirmation…' })
+                    : t('codex.wakeup.local.stop', { defaultValue: i18n.language.startsWith('zh') ? '停止本地任务' : 'Stop local task' })}
+                </button>
+              )}
               {executionSession.running && executionSession.triggerType === 'test' && (
                 <button
                   className="btn btn-secondary"

@@ -105,8 +105,11 @@ fn quota_reset_timing(task: &codex_wakeup::CodexWakeupTask, now: i64) -> QuotaRe
         quota_reset_window == "either" || quota_reset_window == "secondary_window";
 
     let accounts = if task.use_api_service_pool {
-        account_ids.iter().filter_map(|id| codex_account::load_account(id))
-            .filter(codex_wakeup::is_pool_wakeup_account).collect::<Vec<_>>()
+        account_ids
+            .iter()
+            .filter_map(|id| codex_account::load_account(id))
+            .filter(codex_wakeup::is_pool_wakeup_account)
+            .collect::<Vec<_>>()
     } else {
         codex_account::load_indexed_accounts_by_ids(account_ids)
     };
@@ -115,8 +118,16 @@ fn quota_reset_timing(task: &codex_wakeup::CodexWakeupTask, now: i64) -> QuotaRe
     let observed = accounts.iter().flat_map(|account| {
         let quota = account.quota.as_ref();
         [
-            (true, include_primary, quota.and_then(|value| value.hourly_reset_time)),
-            (false, include_secondary, quota.and_then(|value| value.weekly_reset_time)),
+            (
+                true,
+                include_primary,
+                quota.and_then(|value| value.hourly_reset_time),
+            ),
+            (
+                false,
+                include_secondary,
+                quota.and_then(|value| value.weekly_reset_time),
+            ),
         ]
         .into_iter()
         .filter_map(move |(primary, include, reset)| {
@@ -127,8 +138,13 @@ fn quota_reset_timing(task: &codex_wakeup::CodexWakeupTask, now: i64) -> QuotaRe
     // Once a known reset has passed, a quota refresh can replace it with the
     // next window while this task is still waiting out its configured delay.
     let retained = task.quota_reset_plan.as_ref().filter(|plan| {
-        delay > 0 && plan.reset_at <= now
-            && (if plan.primary { include_primary } else { include_secondary })
+        delay > 0
+            && plan.reset_at <= now
+            && (if plan.primary {
+                include_primary
+            } else {
+                include_secondary
+            })
             && accounts.iter().any(|account| account.id == plan.account_id)
     });
     let retained = retained.map(|plan| (plan.account_id.as_str(), plan.primary, plan.reset_at));
@@ -144,8 +160,17 @@ fn quota_reset_timing(task: &codex_wakeup::CodexWakeupTask, now: i64) -> QuotaRe
         } else {
             timing.next = Some(timing.next.map_or(due, |current| current.min(due)));
         }
-        if delay > 0 && timing.plan.as_ref().is_none_or(|plan| reset_at < plan.reset_at) {
-            timing.plan = Some(QuotaResetPlan { account_id: account_id.into(), primary, reset_at });
+        if delay > 0
+            && timing
+                .plan
+                .as_ref()
+                .is_none_or(|plan| reset_at < plan.reset_at)
+        {
+            timing.plan = Some(QuotaResetPlan {
+                account_id: account_id.into(),
+                primary,
+                reset_at,
+            });
         }
     }
     timing
@@ -224,6 +249,9 @@ pub fn calculate_next_run_at(task: &codex_wakeup::CodexWakeupTask) -> Option<i64
             None
         }
         "interval" => {
+            if codex_wakeup::is_local_task(task) {
+                return crate::modules::codex_local_tasks::next_interval_at(task).ok();
+            }
             let interval_seconds =
                 i64::from(task.schedule.interval_hours.unwrap_or(4).max(1)) * 3600;
             Some(task.last_run_at.unwrap_or(task.created_at) + interval_seconds)
@@ -293,7 +321,9 @@ pub async fn run_task_now(
 }
 
 fn primary_reset_pending(quota: &CodexQuota, now: i64) -> bool {
-    quota.hourly_reset_time.is_none_or(|reset_at| reset_at <= now)
+    quota
+        .hourly_reset_time
+        .is_none_or(|reset_at| reset_at <= now)
 }
 
 async fn refresh_after_wakeup(
@@ -332,10 +362,27 @@ async fn run_task(
     run_id: Option<String>,
     due_at: Option<i64>,
 ) -> Result<Option<codex_wakeup::CodexWakeupBatchResult>, String> {
+    // Local business tasks must never fall through to the API fan-out path.
+    let lookup_id = task_id.to_string();
+    let task = codex_wakeup::run_state_task(move || codex_wakeup::get_task(&lookup_id)).await?;
+    if let Some(task) = task {
+        if codex_wakeup::is_local_task(&task) {
+            return crate::modules::codex_local_tasks::enqueue(
+                app,
+                task_id,
+                trigger_type,
+                run_id,
+                due_at,
+            )
+            .await
+            .map(Some);
+        }
+        codex_wakeup::validate_execution_backend(&task)?;
+    }
     let lease_task = task_id.to_string();
-    let Some(lease) = codex_wakeup::run_state_task(move || {
-        codex_wakeup::try_task_run_lease(&lease_task)
-    }).await? else {
+    let Some(lease) =
+        codex_wakeup::run_state_task(move || codex_wakeup::try_task_run_lease(&lease_task)).await?
+    else {
         return Ok(None);
     };
     if !mark_running(task_id) {
@@ -363,9 +410,15 @@ async fn run_task(
     let claim_task = task_id.to_string();
     let Some(task) = codex_wakeup::run_state_task(move || {
         codex_wakeup::claim_task_run(&claim_task, due_at, require_enabled)
-    }).await? else {
+    })
+    .await?
+    else {
         return Ok(None);
     };
+    codex_wakeup::validate_execution_backend(&task)?;
+    if codex_wakeup::is_local_task(&task) {
+        return Err("CODEX_WAKEUP_BACKEND_CHANGED_RETRY_LOCAL".into());
+    }
     let context = codex_wakeup::TaskRunContext {
         trigger_type: trigger_type.to_string(),
         task_id: Some(task.id.clone()),
@@ -374,16 +427,26 @@ async fn run_task(
     let result = async {
         let mut batch_task = task.clone();
         if task.use_api_service_pool {
-            batch_task.account_ids = codex_wakeup::run_state_task(codex_wakeup::resolve_pool_wakeup_account_ids).await?;
+            batch_task.account_ids =
+                codex_wakeup::run_state_task(codex_wakeup::resolve_pool_wakeup_account_ids).await?;
             if batch_task.account_ids.is_empty() {
                 return Err("CODEX_WAKEUP_POOL_EMPTY".to_string());
             }
         }
         crate::modules::codex_wakeup_confirmation::dispatch(
-            app, &batch_task, require_enabled, cancel_flag, async {
+            app,
+            &batch_task,
+            require_enabled,
+            cancel_flag,
+            async {
                 let mut ids = batch_task.account_ids.clone();
-                if task.use_api_service_pool && require_enabled && task.execution_mode.as_deref() == Some("confirm") {
-                    let active = codex_wakeup::run_state_task(codex_wakeup::resolve_pool_wakeup_account_ids).await?;
+                if task.use_api_service_pool
+                    && require_enabled
+                    && task.execution_mode.as_deref() == Some("confirm")
+                {
+                    let active =
+                        codex_wakeup::run_state_task(codex_wakeup::resolve_pool_wakeup_account_ids)
+                            .await?;
                     let active = active.into_iter().collect::<HashSet<_>>();
                     ids.retain(|id| active.contains(id));
                     if ids.is_empty() {
@@ -393,18 +456,27 @@ async fn run_task(
                 let expected = task.clone();
                 codex_wakeup::run_state_task(move || {
                     codex_wakeup::authorize_task_dispatch(&expected, require_enabled)
-                }).await?;
+                })
+                .await?;
                 codex_wakeup::run_batch(
-                    app, ids, task.prompt.clone(),
+                    app,
+                    ids,
+                    task.prompt.clone(),
                     codex_wakeup::CodexWakeupExecutionConfig {
                         model: task.model.clone(),
                         model_display_name: task.model_display_name.clone(),
                         model_reasoning_effort: task.model_reasoning_effort.clone(),
-                    }, context, run_id, Some(&scope),
-                ).await
+                    },
+                    context,
+                    run_id,
+                    Some(&scope),
+                )
+                .await
             },
-        ).await
-    }.await;
+        )
+        .await
+    }
+    .await;
 
     let completed = task.clone();
     let (result, update_result) = codex_wakeup::run_state_task(move || {
@@ -413,7 +485,8 @@ async fn run_task(
             Err(error) => codex_wakeup::mark_task_run_failed(&completed, error),
         };
         Ok((result, update))
-    }).await?;
+    })
+    .await?;
     if let Err(error) = update_result {
         logger::log_warn(&format!("[CodexWakeup] 更新任务执行结果失败: {}", error));
     } else if let Some(app) = app {
@@ -422,9 +495,17 @@ async fn run_task(
     // Refresh reset windows through the existing deduplicating background
     // queue, after committing the run result. No scheduler lock spans I/O.
     let quota_reset = task.schedule.kind == "quota_reset";
-    if let Some(batch) = result.as_ref().ok().filter(|_| quota_reset || task.use_api_service_pool) {
-        let successful: Vec<_> = batch.records.iter().filter(|record| record.success)
-            .map(|record| record.account_id.clone()).collect();
+    if let Some(batch) = result
+        .as_ref()
+        .ok()
+        .filter(|_| quota_reset || task.use_api_service_pool)
+    {
+        let successful: Vec<_> = batch
+            .records
+            .iter()
+            .filter(|record| record.success)
+            .map(|record| record.account_id.clone())
+            .collect();
         let ids = if task.use_api_service_pool {
             successful.clone()
         } else {
@@ -433,8 +514,8 @@ async fn run_task(
         if ids.is_empty() {
             return result.map(Some);
         }
-        let recheck_primary = quota_reset
-            && task.schedule.quota_reset_window.as_deref() != Some("secondary_window");
+        let recheck_primary =
+            quota_reset && task.schedule.quota_reset_window.as_deref() != Some("secondary_window");
         let successful: HashSet<_> = successful.into_iter().collect();
         let app = app.cloned();
         tauri::async_runtime::spawn(async move {
@@ -443,7 +524,8 @@ async fn run_task(
                 return;
             }
             let now = Local::now().timestamp();
-            let pending: Vec<_> = refreshed.into_iter()
+            let pending: Vec<_> = refreshed
+                .into_iter()
                 .filter(|(id, quota)| successful.contains(id) && primary_reset_pending(quota, now))
                 .map(|(id, _)| id)
                 .collect();
@@ -455,15 +537,24 @@ async fn run_task(
             // while we waited. Re-read the authoritative snapshot first.
             let pending = codex_wakeup::run_state_task(move || {
                 let now = Local::now().timestamp();
-                Ok(pending.into_iter().filter(|id| {
-                    codex_account::load_account(id).and_then(|account| account.quota)
-                        .is_some_and(|quota| primary_reset_pending(&quota, now))
-                }).collect::<Vec<_>>())
-            }).await;
+                Ok(pending
+                    .into_iter()
+                    .filter(|id| {
+                        codex_account::load_account(id)
+                            .and_then(|account| account.quota)
+                            .is_some_and(|quota| primary_reset_pending(&quota, now))
+                    })
+                    .collect::<Vec<_>>())
+            })
+            .await;
             match pending {
-                Ok(ids) if !ids.is_empty() => { refresh_after_wakeup(app.as_ref(), &ids).await; }
+                Ok(ids) if !ids.is_empty() => {
+                    refresh_after_wakeup(app.as_ref(), &ids).await;
+                }
                 Ok(_) => {}
-                Err(error) => logger::log_warn(&format!("[CodexWakeup] 复查主额度重置时间失败: {error}")),
+                Err(error) => {
+                    logger::log_warn(&format!("[CodexWakeup] 复查主额度重置时间失败: {error}"))
+                }
             }
         });
     }
@@ -511,7 +602,11 @@ pub async fn run_enabled_tasks_now(
                     sleep(Duration::from_secs(delay_seconds)).await;
                 }
 
-                let current_state = match codex_wakeup::run_state_task(codex_wakeup::load_state_for_scheduler).await {
+                let current_state = match codex_wakeup::run_state_task(
+                    codex_wakeup::load_state_for_scheduler,
+                )
+                .await
+                {
                     Ok(state) => state,
                     Err(err) => {
                         logger::log_warn(&format!(
@@ -612,22 +707,38 @@ pub fn trigger_startup_tasks_if_needed(app: AppHandle) {
     });
 }
 
-async fn run_scheduler_once(app: &AppHandle) {
+pub(crate) async fn run_scheduler_once(app: Option<&AppHandle>) {
     let (state, due_tasks) = match codex_wakeup::run_state_task(|| {
         let state = codex_wakeup::load_state_for_scheduler()?;
         let now = Local::now();
-        let due_tasks = if state.enabled && crate::modules::tray_layout::is_platform_enabled("codex") {
+        let due_tasks = if state.enabled
+            && crate::modules::tray_layout::is_platform_enabled("codex")
+        {
             let mut plans = Vec::new();
-            let due = state.tasks.iter().filter(|task| task.enabled).filter_map(|task| {
-                if task.schedule.kind != "quota_reset" {
-                    return current_due_at(task, now).map(|due| (task.id.clone(), due, false));
-                }
-                let timing = quota_reset_timing(task, now.timestamp());
-                if task.quota_reset_plan != timing.plan {
-                    plans.push((task, timing.plan));
-                }
-                timing.due.map(|due| (task.id.clone(), due, true))
-            }).collect::<Vec<_>>();
+            let due = state
+                .tasks
+                .iter()
+                .filter(|task| task.enabled)
+                .filter_map(|task| {
+                    if codex_wakeup::is_local_task(task) {
+                        return match crate::modules::codex_local_tasks::current_due_at(task, now) {
+                            Ok(due) => due.map(|due| (task.id.clone(), due, false)),
+                            Err(error) => {
+                                logger::log_warn(&format!("[CodexLocalTask] Due: {error}"));
+                                None
+                            }
+                        };
+                    }
+                    if task.schedule.kind != "quota_reset" {
+                        return current_due_at(task, now).map(|due| (task.id.clone(), due, false));
+                    }
+                    let timing = quota_reset_timing(task, now.timestamp());
+                    if task.quota_reset_plan != timing.plan {
+                        plans.push((task, timing.plan));
+                    }
+                    timing.due.map(|due| (task.id.clone(), due, true))
+                })
+                .collect::<Vec<_>>();
             if !plans.is_empty() {
                 if let Err(error) = codex_wakeup::save_quota_reset_plans(plans) {
                     logger::log_warn(&format!("[CodexWakeup] 保存额度重置计划失败: {error}"));
@@ -638,7 +749,9 @@ async fn run_scheduler_once(app: &AppHandle) {
             Vec::new()
         };
         Ok((state, due_tasks))
-    }).await {
+    })
+    .await
+    {
         Ok(snapshot) => snapshot,
         Err(err) => {
             logger::log_warn(&format!("[CodexWakeup] 读取任务状态失败: {}", err));
@@ -647,6 +760,7 @@ async fn run_scheduler_once(app: &AppHandle) {
     };
 
     cancel_disabled_tasks(&state);
+    crate::modules::codex_local_tasks::tick(app);
     for (task_id, due_at, quota_reset) in due_tasks {
         if lock_or_recover(running_tasks(), "codex wakeup running tasks lock").contains(&task_id) {
             continue;
@@ -658,10 +772,10 @@ async fn run_scheduler_once(app: &AppHandle) {
             "scheduled"
         }
         .to_string();
-        let app_handle = app.clone();
+        let app_handle = app.cloned();
         tauri::async_runtime::spawn(async move {
             let result = run_task(
-                Some(&app_handle),
+                app_handle.as_ref(),
                 &task_id,
                 &trigger_type,
                 None,
@@ -687,7 +801,7 @@ pub fn ensure_started(app: AppHandle) {
 
     tauri::async_runtime::spawn(async move {
         loop {
-            run_scheduler_once(&app).await;
+            run_scheduler_once(Some(&app)).await;
             sleep(Duration::from_secs(30)).await;
         }
     });

@@ -819,19 +819,33 @@ async fn record_request_stats_with_meta(
             });
         runtime.collection_dirty |= token_usage_changed;
         if let Some(key) = runtime.collection.as_mut().and_then(|collection| {
-            collection.api_keys.iter_mut().find(|key| Some(key.id.as_str()) == api_key_id)
+            collection
+                .api_keys
+                .iter_mut()
+                .find(|key| Some(key.id.as_str()) == api_key_id)
         }) {
             if account_id.is_some() {
                 let before = key.budget_usage.lifetime_microusd;
-                record_key_budget_usage(key, now, estimated_cost_usd,
+                record_key_budget_usage(
+                    key,
+                    now,
+                    estimated_cost_usd,
                     usage_ref.is_some() && pricing.is_some(),
-                    success && matches!(request_kind, CodexLocalAccessRequestKind::ImageGeneration | CodexLocalAccessRequestKind::ImageEdit));
+                    success
+                        && matches!(
+                            request_kind,
+                            CodexLocalAccessRequestKind::ImageGeneration
+                                | CodexLocalAccessRequestKind::ImageEdit
+                        ),
+                );
                 budget_snapshot = Some((key.id.clone(), key.budget_usage.clone()));
-                budget_settlement = Some(crate::models::codex_local_access::CodexRequestBudgetSettlement {
-                    amount_microusd: key.budget_usage.lifetime_microusd.saturating_sub(before),
-                    metered: usage_ref.is_some() && pricing.is_some(),
-                    settled_at: now,
-                });
+                budget_settlement = Some(
+                    crate::models::codex_local_access::CodexRequestBudgetSettlement {
+                        amount_microusd: key.budget_usage.lifetime_microusd.saturating_sub(before),
+                        metered: usage_ref.is_some() && pricing.is_some(),
+                        settled_at: now,
+                    },
+                );
                 runtime.collection_dirty = true;
             }
         }
@@ -887,9 +901,15 @@ async fn record_request_stats_with_meta(
         event
     };
 
-    let budget_result = if let Some((id, usage)) = budget_snapshot { persist_key_budget(id, usage).await } else { Ok(()) };
-    if budget_result.is_err() { persisted_event.budget_settlement=None; }
-    let log_result=queue_local_access_usage_event(persisted_event).await;
+    let budget_result = if let Some((id, usage)) = budget_snapshot {
+        persist_key_budget(id, usage).await
+    } else {
+        Ok(())
+    };
+    if budget_result.is_err() {
+        persisted_event.budget_settlement = None;
+    }
+    let log_result = queue_local_access_usage_event(persisted_event).await;
 
     schedule_stats_flush_if_needed().await;
     budget_result?;
@@ -984,7 +1004,10 @@ fn build_state_snapshot_inner(
     let (recovering, recovery_attempt) = gateway_key_recovery_snapshot();
     CodexLocalAccessState {
         project_state_deferred: false,
-        service_members: collection.as_ref().map(service_member_snapshot).unwrap_or_default(),
+        service_members: collection
+            .as_ref()
+            .map(service_member_snapshot)
+            .unwrap_or_default(),
         collection,
         recovering: service_enabled && recovering,
         recovery_attempt,
@@ -1064,10 +1087,14 @@ pub async fn get_local_access_state() -> Result<CodexLocalAccessState, String> {
 }
 
 /// Read plan activation without starting a listener or refreshing any account.
-pub(crate) async fn chatgpt_plan_pool_snapshot() -> Result<(CodexLocalAccessGatewayMode, Vec<String>), String> {
+pub(crate) async fn chatgpt_plan_pool_snapshot(
+) -> Result<(CodexLocalAccessGatewayMode, Vec<String>), String> {
     ensure_runtime_loaded_without_start().await?;
     let runtime = gateway_runtime().lock().await;
-    Ok(runtime.collection.as_ref().map(|c| (c.gateway_mode, c.account_ids.clone()))
+    Ok(runtime
+        .collection
+        .as_ref()
+        .map(|c| (c.gateway_mode, c.account_ids.clone()))
         .unwrap_or((CodexLocalAccessGatewayMode::Native, Vec::new())))
 }
 
@@ -1080,7 +1107,9 @@ where
     // Tests run serially; preserve any state established by preceding fixtures.
     let previous = {
         let mut runtime = gateway_runtime().lock().await;
-        assert!(!runtime.running && runtime.native_handle.is_none() && runtime.sidecar_child.is_none());
+        assert!(
+            !runtime.running && runtime.native_handle.is_none() && runtime.sidecar_child.is_none()
+        );
         std::mem::take(&mut *runtime)
     };
     let result = operation().await;
@@ -1184,7 +1213,8 @@ fn ssh_api_service_bundle_uses_remote_port_and_keeps_unrelated_settings() {
     let catalog = r#"{"models":[]}"#;
     let bundle = codex_account::build_projection_bundle_for_remote(
         &account,
-        Some(r#"
+        Some(
+            r#"
 cli_auth_credentials_store = "ephemeral"
 
 [features]
@@ -1192,21 +1222,39 @@ web_search = true
 
 [model_providers.codex_local_access]
 env_key = "STALE_KEY"
-"#),
+"#,
+        ),
         Some(catalog),
-    ).expect("build a projection portable across hosts");
-    let file = |name| bundle.files.iter().find(|file| file.relative_path == name).unwrap();
+    )
+    .expect("build a projection portable across hosts");
+    let file = |name| {
+        bundle
+            .files
+            .iter()
+            .find(|file| file.relative_path == name)
+            .unwrap()
+    };
     let config = crate::modules::codex_config_format::read_codex_config_doc_from_str(
         &file("config.toml").content,
-    ).unwrap();
-    assert_eq!(config["model_provider"].as_str(), Some(CODEX_LOCAL_ACCESS_RUNTIME_PROVIDER_ID));
+    )
+    .unwrap();
+    assert_eq!(
+        config["model_provider"].as_str(),
+        Some(CODEX_LOCAL_ACCESS_RUNTIME_PROVIDER_ID)
+    );
     let provider = &config["model_providers"][CODEX_LOCAL_ACCESS_RUNTIME_PROVIDER_ID];
-    assert_eq!(provider["base_url"].as_str(), Some("http://127.0.0.1:45000/v1"));
+    assert_eq!(
+        provider["base_url"].as_str(),
+        Some("http://127.0.0.1:45000/v1")
+    );
     assert_eq!(provider["wire_api"].as_str(), Some("responses"));
     assert!(provider.get("env_key").is_none());
     assert_eq!(config["cli_auth_credentials_store"].as_str(), Some("file"));
     assert_eq!(config["features"]["web_search"].as_bool(), Some(true));
-    assert_eq!(config["model_catalog_json"].as_str(), Some(CODEX_MANAGED_MODEL_CATALOG_FILE));
+    assert_eq!(
+        config["model_catalog_json"].as_str(),
+        Some(CODEX_MANAGED_MODEL_CATALOG_FILE)
+    );
     assert_eq!(file(CODEX_MANAGED_MODEL_CATALOG_FILE).content, catalog);
     let auth: Value = serde_json::from_str(&file("auth.json").content).unwrap();
     assert_eq!(auth["OPENAI_API_KEY"], "sk-fixture-service");
@@ -1242,7 +1290,290 @@ pub(crate) async fn running_api_service_connection() -> Option<(String, String)>
     if !runtime.running || !collection.enabled || runtime.actual_port != Some(collection.port) {
         return None;
     }
-    Some((build_collection_base_url(collection), collection.api_key.clone()))
+    Some((
+        build_collection_base_url(collection),
+        collection.api_key.clone(),
+    ))
+}
+
+/// Read the selected existing scope without starting or changing the service.
+pub(crate) fn local_task_pool_scope(key_id: Option<&str>) -> Result<Value, String> {
+    let collection = load_collection_from_disk()?.ok_or("CODEX_LOCAL_API_SERVICE_UNAVAILABLE")?;
+    local_task_pool_scope_for_collection(&collection, key_id)
+}
+
+fn local_task_pool_scope_for_collection(
+    collection: &CodexLocalAccessCollection,
+    key_id: Option<&str>,
+) -> Result<Value, String> {
+    let selected = selected_local_task_api_key(collection, key_id)?;
+    let accounts = match selected {
+        Some(key) if !api_key_inherits_account_pool(key) => &key.account_ids,
+        _ => &collection.account_ids,
+    };
+    // Bind queued work to the selected grant, excluding key rotation, usage,
+    // health, and ordinary routing changes inside that grant.
+    Ok(json!({
+        "endpoint":build_collection_base_url(collection), "accounts":accounts,
+        "grant":selected.map(|key| json!({
+            "id":key.id, "pool":key.account_pool_id,
+            "inherit":api_key_inherits_account_pool(key), "prefix":key.model_prefix,
+            "allowed":key.allowed_models, "excluded":key.excluded_models,
+            "provider":key.provider_gateway, "routing":key.model_routing,
+            "delegate":key.workbuddy_delegate,
+        })),
+        "excluded":collection.excluded_models, "aliases":collection.model_aliases,
+        "models":collection.custom_models.iter().filter(|model| accounts.contains(&model.account_id)).collect::<Vec<_>>(),
+    }))
+}
+
+/// Admission snapshots and execution must select the same grant. None is
+/// reserved for a legacy collection that has no individual API keys.
+fn selected_local_task_api_key<'a>(
+    collection: &'a CodexLocalAccessCollection,
+    key_id: Option<&str>,
+) -> Result<Option<&'a CodexLocalAccessApiKey>, String> {
+    if let Some(id) = key_id {
+        return collection
+            .api_keys
+            .iter()
+            .find(|key| key.id == id && key.enabled)
+            .map(Some)
+            .ok_or_else(|| "CODEX_LOCAL_API_SERVICE_KEY_UNAVAILABLE".into());
+    }
+    let selected = collection
+        .api_keys
+        .iter()
+        .find(|key| key.enabled && key.key == collection.api_key)
+        .or_else(|| collection.api_keys.iter().find(|key| key.enabled));
+    if selected.is_some()
+        || (collection.api_keys.is_empty() && !collection.api_key.trim().is_empty())
+    {
+        Ok(selected)
+    } else {
+        Err("CODEX_LOCAL_API_SERVICE_KEY_UNAVAILABLE".into())
+    }
+}
+
+pub(crate) async fn local_task_model_connection(
+    key_id: Option<&str>,
+) -> Result<(String, String, Vec<String>), String> {
+    ensure_runtime_loaded_without_start().await?;
+    let runtime = gateway_runtime().lock().await;
+    let collection = runtime
+        .collection
+        .as_ref()
+        .ok_or("CODEX_LOCAL_API_SERVICE_UNAVAILABLE")?;
+    if !runtime.running || !collection.enabled || runtime.actual_port != Some(collection.port) {
+        return Err("CODEX_LOCAL_API_SERVICE_NOT_RUNNING".into());
+    }
+    let selected = selected_local_task_api_key(collection, key_id)?;
+    let ids = match selected {
+        Some(key) if !api_key_inherits_account_pool(key) => &key.account_ids,
+        _ => &collection.account_ids,
+    };
+    if ids.is_empty() && !selected.is_some_and(|key| key.provider_gateway.is_some()) {
+        return Err("CODEX_LOCAL_API_SERVICE_POOL_EMPTY".into());
+    }
+    let key = selected
+        .map(|key| &key.key)
+        .unwrap_or(&collection.api_key)
+        .clone();
+    let resolved = resolve_collection_api_key(collection, &key)
+        .ok_or("CODEX_LOCAL_API_SERVICE_KEY_UNAVAILABLE")?;
+    let models = visible_codex_model_ids_for_api_key(collection, &resolved, None);
+    Ok((build_collection_base_url(collection), key, models))
+}
+
+#[cfg(test)]
+mod local_task_pool_scope_tests {
+    use super::*;
+
+    #[test]
+    fn default_task_scope_tracks_the_selected_grant_but_not_key_rotation() {
+        let mut collection: CodexLocalAccessCollection = serde_json::from_value(json!({
+            "enabled":true, "port":1455, "apiKey":"scoped-key",
+            "accountIds":["root"], "createdAt":1, "updatedAt":1,
+            "apiKeys":[
+                {"id":"scoped","label":"Scoped","key":"scoped-key",
+                    "inheritAccountPool":false,"accountIds":["a"],"allowedModels":["first"]},
+                {"id":"other","label":"Other","key":"other-key",
+                    "inheritAccountPool":false,"accountIds":["b"]}
+            ],
+        }))
+        .unwrap();
+        let initial = local_task_pool_scope_for_collection(&collection, None).unwrap();
+        assert_eq!(
+            initial,
+            local_task_pool_scope_for_collection(&collection, Some("scoped")).unwrap()
+        );
+        collection.api_keys[0].account_ids.push("b".into());
+        assert_ne!(
+            local_task_pool_scope_for_collection(&collection, None).unwrap(),
+            initial
+        );
+        collection.api_keys[0].account_ids.pop();
+        collection.api_keys[0].allowed_models = vec!["second".into()];
+        assert_ne!(
+            local_task_pool_scope_for_collection(&collection, None).unwrap(),
+            initial
+        );
+        collection.api_keys[0].allowed_models = vec!["first".into()];
+        collection.api_keys[0].key = "rotated".into();
+        collection.api_key = "rotated".into();
+        assert_eq!(
+            local_task_pool_scope_for_collection(&collection, None).unwrap(),
+            initial
+        );
+        collection.api_key = "other-key".into();
+        assert_ne!(
+            local_task_pool_scope_for_collection(&collection, None).unwrap(),
+            initial
+        );
+        collection.api_key = "rotated".into();
+        collection.api_keys[0].enabled = false;
+        assert_eq!(
+            local_task_pool_scope_for_collection(&collection, None).unwrap(),
+            local_task_pool_scope_for_collection(&collection, Some("other")).unwrap()
+        );
+        collection.api_keys[1].enabled = false;
+        assert!(local_task_pool_scope_for_collection(&collection, None).is_err());
+    }
+
+    #[test]
+    fn queued_scope_detects_grant_changes_without_binding_usage_rotation_or_other_members() {
+        let mut collection: CodexLocalAccessCollection = serde_json::from_value(json!({
+            "enabled":true, "port":1455, "apiKey":"fixture-root",
+            "accountIds":["a","b","outside"], "createdAt":1, "updatedAt":1,
+            "apiKeys":[{"id":"scoped","label":"Fixture","key":"fixture-key",
+                "inheritAccountPool":false,"accountIds":["a","b"]}],
+        }))
+        .unwrap();
+        let before = local_task_pool_scope_for_collection(&collection, Some("scoped")).unwrap();
+        collection.api_keys[0].key = "rotated".into();
+        collection.api_keys[0].token_used = 123;
+        collection.account_ids.push("another-outside".into());
+        assert_eq!(
+            local_task_pool_scope_for_collection(&collection, Some("scoped")).unwrap(),
+            before
+        );
+        collection.api_keys[0].account_ids = vec!["a".into(), "outside".into()];
+        assert_ne!(
+            local_task_pool_scope_for_collection(&collection, Some("scoped")).unwrap(),
+            before
+        );
+        collection.api_keys[0].enabled = false;
+        assert!(local_task_pool_scope_for_collection(&collection, Some("scoped")).is_err());
+    }
+
+    #[test]
+    fn queued_scope_detects_a_changed_fixed_source_delegate() {
+        let mut collection: CodexLocalAccessCollection = serde_json::from_value(json!({
+            "enabled":true, "port":1455, "apiKey":"fixture-key",
+            "accountIds":["provider"], "createdAt":1, "updatedAt":1,
+            "apiKeys":[{"id":"scoped","label":"Fixture","key":"fixture-key",
+                "inheritAccountPool":false,"accountIds":["provider"],
+                "workbuddyDelegate":{"providerAccountId":"provider","modelId":"first",
+                    "publicModel":"shared","reasoningEffort":"high"}}],
+        }))
+        .unwrap();
+        let before = local_task_pool_scope_for_collection(&collection, Some("scoped")).unwrap();
+        collection.api_keys[0].workbuddy_delegate.as_mut().unwrap().model_id = "second".into();
+        assert_ne!(
+            local_task_pool_scope_for_collection(&collection, Some("scoped")).unwrap(),
+            before
+        );
+    }
+
+    #[test]
+    fn default_task_connection_uses_an_enabled_native_grant_key() {
+        let collection: CodexLocalAccessCollection = serde_json::from_value(json!({
+            "enabled":true, "port":1455, "apiKey":"legacy-root",
+            "accountIds":["a"], "createdAt":1, "updatedAt":1,
+            "apiKeys":[
+                {"id":"disabled","label":"Disabled","key":"disabled-key","enabled":false},
+                {"id":"scoped","label":"Scoped","key":"scoped-key",
+                    "inheritAccountPool":false,"accountIds":["a"]}
+            ],
+        }))
+        .unwrap();
+
+        assert_eq!(
+            selected_local_task_api_key(&collection, None)
+                .unwrap()
+                .unwrap()
+                .key,
+            "scoped-key"
+        );
+    }
+
+    #[test]
+    fn default_scoped_key_can_supply_members_when_root_pool_is_empty() {
+        let collection: CodexLocalAccessCollection = serde_json::from_value(json!({
+            "enabled":true, "port":1455, "apiKey":"legacy-root",
+            "accountIds":[], "createdAt":1, "updatedAt":1,
+            "apiKeys":[
+                {"id":"scoped","label":"Scoped","key":"scoped-key",
+                    "inheritAccountPool":false,"accountIds":["a"]}
+            ],
+        }))
+        .unwrap();
+        let scope = local_task_pool_scope_for_collection(&collection, None).unwrap();
+        assert_eq!(scope["accounts"], json!(["a"]));
+        assert_eq!(scope["grant"]["id"], "scoped");
+    }
+}
+
+pub(crate) struct LocalTaskAccountModel {
+    pub url: String,
+    pub key: String,
+    handle: crate::modules::codex_native_api::Handle,
+}
+impl LocalTaskAccountModel {
+    pub async fn shutdown(&mut self) -> Result<(), String> {
+        self.handle.shutdown(Duration::from_secs(5)).await
+    }
+}
+
+/// A task-owned one-account listener reuses the existing account transport.
+/// It never enables or edits the user's shared API service.
+pub(crate) async fn local_task_account_model(
+    account_id: &str,
+    run_directory: &Path,
+) -> Result<LocalTaskAccountModel, String> {
+    let account = codex_account::load_account(account_id).ok_or("CODEX_LOCAL_ACCOUNT_MISSING")?;
+    let mut collection = new_local_access_collection()?;
+    collection.enabled = true;
+    collection.account_ids = vec![account_id.to_owned()];
+    let key = collection.api_key.clone();
+    if account.is_api_key_auth() {
+        // Selecting one provider is its own route. Its shared-service catalog
+        // opt-in must not disable this task or change the account's saved setting.
+        collection.api_keys.push(
+            serde_json::from_value(json!({
+                "id":provider_gateway_api_key_id(account_id),
+                "label":"Local task provider", "key":key,
+                "providerGateway":provider_gateway_for_account(&account)?,
+                "inheritAccountPool":false, "accountIds":[account_id],
+            }))
+            .map_err(|e| e.to_string())?,
+        );
+    }
+    let host = Arc::new(NativeHostBridge::for_collection(collection));
+    let handle = native_api::start(
+        "127.0.0.1:0"
+            .parse()
+            .map_err(|_| "CODEX_LOCAL_MODEL_BIND_INVALID")?,
+        host,
+        run_directory.join("model-transport.sqlite"),
+        native_api::Options::default(),
+    )
+    .await?;
+    Ok(LocalTaskAccountModel {
+        url: format!("http://{}/v1", handle.addr),
+        key,
+        handle,
+    })
 }
 
 pub async fn prepare_local_access_for_bound_profile_dir(
@@ -1294,7 +1625,7 @@ fn new_empty_local_access_collection() -> Result<CodexLocalAccessCollection, Str
         chatgpt_plan_service_revision: 0,
         paused_account_ids: Vec::new(),
         official_account_source_ids: HashMap::new(),
-            official_account_bindings: HashMap::new(),
+        official_account_bindings: HashMap::new(),
         service_account_identity_fingerprints: HashMap::new(),
         image_generation_account_ids: Vec::new(),
         image_generation_account_models: HashMap::new(),

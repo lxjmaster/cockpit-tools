@@ -198,6 +198,7 @@ async fn refresh_managed_account_locked(
     validate_for_client: bool,
     retry_known_reauth: bool,
 ) -> Result<CodexAccount, String> {
+    crate::modules::codex_local_account_lease::check_refresh_owner(account_id, reason)?;
     let mut account =
         load_account(account_id).ok_or_else(|| format!("账号不存在: {}", account_id))?;
     if account.is_api_key_auth() || account.is_agent_identity_auth() {

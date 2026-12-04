@@ -413,6 +413,7 @@ pub async fn update_api_key_bound_oauth_account(
     account_id: &str,
     bound_oauth_account_id: Option<String>,
 ) -> Result<CodexAccount, String> {
+    let _local_run_guard = crate::modules::codex_local_account_lease::mutation_lease(account_id)?;
     let account = load_account(account_id).ok_or_else(|| format!("账号不存在: {}", account_id))?;
 
     if !account.is_api_key_auth() {
@@ -536,6 +537,9 @@ pub fn update_api_key_credentials(
     let (normalized_key, normalized_base_url) =
         validate_api_key_credentials(&api_key, api_base_url.as_deref())?;
     let new_id = build_api_key_account_id(&normalized_key);
+    let _local_run_guards = [account_id, new_id.as_str()].into_iter()
+        .map(crate::modules::codex_local_account_lease::mutation_lease)
+        .collect::<Result<Vec<_>, _>>()?;
     let edit_locks = api_key_credential_edit_locks(account_id, &new_id)?;
     let _edit_guards = edit_locks
         .iter()

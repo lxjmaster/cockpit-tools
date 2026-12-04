@@ -2,7 +2,8 @@ import { OpenAIUsageKeyField, OpenAIUsageSettingsButton } from "./OpenAIUsageSet
 import { isOpenAIOfficialUsageUrl } from "../../utils/openaiOfficialUsage";
 import "./CodexModelProviderEditor.css";
 import { SingleSelectDropdown } from "../SingleSelectDropdown";
-import { CodexProviderModelFetch } from "./CodexProviderModelFetch";
+import { CodexProviderModelCatalog } from "./CodexProviderModelCatalog";
+import { CodexProviderModelSyncToggle } from "./CodexProviderModelSyncToggle";
 import { createPortal } from 'react-dom';
 import { useEffect, useRef, useState } from 'react';
 import { useModalScrollLock } from '../../hooks/useModalScrollLock';
@@ -20,6 +21,7 @@ type Props = Pick<ReturnType<typeof useCodexModelProviderManagerController>,
 export function CodexModelProviderEditor(props: Props) {
   const { accountEditor, setAccountEditor, accounts, providers, editorModelKeyId, selectEditorModelKey, selectAccountEditorProvider, maskAccountText, closeModal, currentEditingProvider, editingApiKey, existingApiKeySearchQuery, form, formError, handleDeleteApiKey, handleSaveApiKeyEdit, handleSaveProvider, handleSelectPresetEndpoint, handleSelectProviderPreset, handleSelectSponsorTemplate, maskApiKey, mutateForm, parseModelCatalogText, previewPaths, resolveEnableModePreferenceForWireApi, saving, selectedPreset, selectedPresetId, selectedSponsorTemplate, selectedSponsorTemplateId, setEditingApiKey, setExistingApiKeySearchQuery, showModal, sponsorProviderTemplates, t } = props;
   useModalScrollLock(showModal);
+  const [modelCatalogFetching, setModelCatalogFetching] = useState(false);
   const [apiKeyVisible, setApiKeyVisible] = useState(false);
   const [apiKeyCopied, setApiKeyCopied] = useState(false);
   const copyError = useModalErrorState();
@@ -46,7 +48,10 @@ export function CodexModelProviderEditor(props: Props) {
   };
   const selectedKey = currentEditingProvider?.apiKeys.find(key => key.id === (editorModelKeyId ?? accountEditor?.apiKeyId));
   const localPlaceholderKey = resolveOllamaLocalPlaceholderKey(form.baseUrl);
-  const queryKey = form.newApiKey.trim() || selectedKey?.apiKey || currentEditingProvider?.apiKeys[0]?.apiKey || localPlaceholderKey;
+  const queryKey = (editorModelKeyId === "__new__"
+    ? form.newApiKey.trim()
+    : selectedKey?.apiKey || currentEditingProvider?.apiKeys[0]?.apiKey || form.newApiKey.trim()) || localPlaceholderKey;
+  const modelScope = `${form.providerId ?? ""}:${editorModelKeyId ?? ""}`;
   const boundAccount = accounts.find(account => account.id === accountEditor?.accountId);
   let officialDeepSeek = false;
   try { officialDeepSeek = new URL(form.baseUrl.trim()).hostname.toLowerCase() === "api.deepseek.com"; } catch { /* incomplete URL */ }
@@ -81,14 +86,6 @@ export function CodexModelProviderEditor(props: Props) {
                 <SingleSelectDropdown value={accountEditor.apiKeyId}
                   options={[...(currentEditingProvider?.apiKeys ?? []).map(key => ({ value: key.id, label: key.name || maskApiKey(key.apiKey) })), { value: "__new__", label: t("codex.modelProviders.fields.newApiKey") }]}
                   onChange={apiKeyId => { setAccountEditor(current => current ? { ...current, apiKeyId } : null); selectEditorModelKey(apiKeyId); }} disabled={saving} />
-                {effectiveWireApi === "responses" && selectedPresetId !== "openai_official" && <label className="provider-vision-toggle">
-                  <span className="provider-vision-toggle-copy"><span>{t("codex.api.modelCatalog.syncToggle")}</span><small>{t("codex.api.modelCatalog.syncDescription")}</small></span>
-                  <span className="provider-vision-switch"><input type="checkbox" checked={accountEditor.syncModels} onChange={event => { mutateForm({}); setAccountEditor(current => current ? { ...current, syncModels: event.target.checked } : null); }} disabled={saving} /><span className="provider-vision-switch-track" /></span>
-                </label>}
-                <label className="provider-vision-toggle">
-                  <span className="provider-vision-toggle-copy"><span>{t("codex.api.modelCatalog.syncApiService", "同步模型供应商到 Codex API 服务")}</span></span>
-                  <span className="provider-vision-switch"><input type="checkbox" checked={accountEditor.syncApiService} onChange={event => { mutateForm({}); setAccountEditor(current => current ? { ...current, syncApiService: event.target.checked } : null); }} disabled={saving} /><span className="provider-vision-switch-track" /></span>
-                </label>
               </section>}
               {currentEditingProvider && <div className="form-group">
                 <label>{t("codex.modelProviders.editor.modelScope")}</label>
@@ -381,30 +378,51 @@ export function CodexModelProviderEditor(props: Props) {
                 </div>
               )}
               {effectiveWireApi === "anthropic" && <CodexAnthropicProviderFields
-                baseUrl={form.baseUrl} apiKey={queryKey}
-                authScheme={form.authScheme} disabled={saving}
+                scope={modelScope}
+                authScheme={form.authScheme} disabled={saving || modelCatalogFetching}
                 onAuthScheme={authScheme => mutateForm({ authScheme })}
                 onImport={config => mutateForm({ baseUrl: config.baseUrl, newApiKey: config.apiKey, authScheme: config.authScheme,
-                  modelCatalogText: config.models.join("\n"), supportsWebsockets: false, enableModePreference: "gateway" })}
-                onModels={models => mutateForm({ modelCatalogText: [...new Set([...parseModelCatalogText(form.modelCatalogText), ...models])].join("\n") })} />}
+                  modelCatalogText: config.models.join("\n"), supportsWebsockets: false, enableModePreference: "gateway" })} />}
               {(
                 <>
                   <div className="form-group">
-                    <label>
-                      {t("codex.modelProviders.fields.modelCatalog", "模型目录")}
-                    </label>
-                    <textarea
-                      className="form-input"
-                      rows={4}
+                    <CodexProviderModelCatalog
                       value={form.modelCatalogText}
-                      onChange={(event) =>
-                        mutateForm({ modelCatalogText: event.target.value })
-                      }
-                      placeholder={effectiveWireApi === "anthropic" ? "claude-sonnet-5-5\nclaude-opus-5-5" : "deepseek-flash\ndeepseek-v4-pro"}
+                      count={parseModelCatalogText(form.modelCatalogText).length}
+                      baseUrl={form.baseUrl}
+                      apiKey={queryKey}
+                      wireApi={effectiveWireApi}
+                      authScheme={form.authScheme}
+                      scope={modelScope}
                       disabled={saving}
+                      loading={modelCatalogFetching}
+                      onLoadingChange={setModelCatalogFetching}
+                      onChange={(modelCatalogText) => mutateForm({ modelCatalogText })}
                     />
-                    {effectiveWireApi !== "anthropic" && <CodexProviderModelFetch baseUrl={form.baseUrl} apiKey={queryKey} wireApi={effectiveWireApi} authScheme={form.authScheme} disabled={saving}
-                      onModels={models => mutateForm({ modelCatalogText: models.join("\n") })} />}
+                    {accountEditor && effectiveWireApi === "responses" && selectedPresetId !== "openai_official" && (
+                      <CodexProviderModelSyncToggle
+                        label={t("codex.api.modelCatalog.syncToggle")}
+                        description={t("codex.api.modelCatalog.syncDescription")}
+                        checked={accountEditor.syncModels}
+                        disabled={saving}
+                        onChange={(syncModels) => {
+                          mutateForm({});
+                          setAccountEditor(current => current ? { ...current, syncModels } : null);
+                        }}
+                      />
+                    )}
+                    {accountEditor && (
+                      <CodexProviderModelSyncToggle
+                        label={t("codex.api.modelCatalog.syncApiService")}
+                        description={t("codex.api.modelCatalog.syncApiServiceDescription")}
+                        checked={accountEditor.syncApiService}
+                        disabled={saving}
+                        onChange={(syncApiService) => {
+                          mutateForm({});
+                          setAccountEditor(current => current ? { ...current, syncApiService } : null);
+                        }}
+                      />
+                    )}
                     <CodexModelContextWindowTable
                       models={parseModelCatalogText(form.modelCatalogText)}
                       drafts={form.modelContextWindowsDraft}
@@ -836,7 +854,7 @@ export function CodexModelProviderEditor(props: Props) {
               <button
                 className="btn btn-primary codex-provider-save-button"
                 onClick={() => { copyError.clear(); void handleSaveProvider(); }}
-                disabled={saving}
+                disabled={saving || modelCatalogFetching}
               >
                 <span className="codex-provider-save-button-label">
                   <span aria-hidden={saving}>

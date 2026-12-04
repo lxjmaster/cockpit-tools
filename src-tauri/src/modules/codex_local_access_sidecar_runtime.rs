@@ -2690,6 +2690,9 @@ fn local_access_profile_takeover_needs_sync(
         .and_then(|doc| doc.get("model_catalog_json").and_then(|item| item.as_str()));
 
     config_provider_name != Some(CODEX_LOCAL_ACCESS_RUNTIME_PROVIDER_NAME)
+        || config_doc.as_ref().is_some_and(|doc| {
+            legacy_openai_gateway_url(doc).is_some() && doc.get("openai_base_url").is_none()
+        })
         || config_supports_websockets != Some(expected)
         || !profile_model_catalog_websocket_preference_matches(profile_dir, catalog_file, expected)
         || (profile_api_key_uses_oauth_realtime(collection, &collection.api_key)

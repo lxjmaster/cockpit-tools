@@ -119,11 +119,17 @@ export const useCodexWakeupStore = create<CodexWakeupStoreState>((set, get) => (
     set({ runningTaskId: taskId, error: null });
     try {
       const result = await codexWakeupService.runCodexWakeupTask(taskId, runId);
-      const [state, runtime] = await Promise.all([
-        codexWakeupService.getCodexWakeupState(),
-        codexWakeupService.getCodexWakeupCliStatus(),
-      ]);
-      set({ state, runtime, runningTaskId: null });
+      // A confirmed admission remains usable even if the following UI refresh
+      // fails; callers need its canonical run ID to observe or cancel it.
+      try {
+        const [state, runtime] = await Promise.all([
+          codexWakeupService.getCodexWakeupState(),
+          codexWakeupService.getCodexWakeupCliStatus(),
+        ]);
+        set({ state, runtime, runningTaskId: null });
+      } catch (error) {
+        set({ runningTaskId: null, error: String(error) });
+      }
       return result;
     } catch (error) {
       set({ runningTaskId: null, error: String(error) });

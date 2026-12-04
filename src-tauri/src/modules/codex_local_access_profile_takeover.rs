@@ -499,6 +499,45 @@ fn reconcile_local_access_client_retry_policy(
     changed
 }
 
+// Historical threads can retain the built-in OpenAI provider after the default
+// provider changes. With our API key in auth.json, that provider must use the
+// same gateway endpoint instead of sending the local key to api.openai.com.
+fn legacy_openai_gateway_url(doc: &Document) -> Option<&str> {
+    if doc.get("model_provider")?.as_str()? != CODEX_LOCAL_ACCESS_RUNTIME_PROVIDER_ID {
+        return None;
+    }
+    let provider = doc.get("model_providers")?.get(CODEX_LOCAL_ACCESS_RUNTIME_PROVIDER_ID)?;
+    if provider.get("requires_openai_auth")?.as_bool()? {
+        return None;
+    }
+    provider.get("base_url")?.as_str()
+}
+
+fn has_managed_legacy_openai_gateway_url(doc: &Document) -> bool {
+    legacy_openai_gateway_url(doc).is_some_and(|url| {
+        doc.get("openai_base_url").and_then(|item| item.as_str()) == Some(url)
+    })
+}
+
+fn sync_legacy_openai_gateway_url(doc: &mut Document, previous_base: Option<&str>) -> bool {
+    let Some(target) = legacy_openai_gateway_url(doc).map(str::to_owned) else {
+        return false;
+    };
+    let current = doc.get("openai_base_url");
+    if current.and_then(|item| item.as_str()) == Some(target.as_str()) {
+        return false;
+    }
+    // Passive maintenance may fill a missing projection or follow our previous
+    // endpoint. A different explicit user override is not ours to replace.
+    if current.is_some() && !previous_base.is_some_and(|previous| {
+        current.and_then(|item| item.as_str()) == Some(previous)
+    }) {
+        return false;
+    }
+    doc["openai_base_url"] = value(target);
+    true
+}
+
 fn remove_codex_local_access_config(config_text: &str) -> Result<String, String> {
     remove_codex_local_access_config_with_realtime_ownership(config_text, false)
 }
@@ -526,6 +565,9 @@ fn remove_codex_local_access_config_with_realtime_ownership(
         doc.remove("experimental_realtime_ws_base_url");
     }
     crate::modules::codex_model_catalog_capabilities::remove_managed_api_service_discovery(&mut doc);
+    if has_managed_legacy_openai_gateway_url(&doc) {
+        doc.remove("openai_base_url");
+    }
     let _ = doc.remove("model_provider");
     if doc
         .get("model_catalog_json")
@@ -660,6 +702,11 @@ fn restore_config_toml_from_takeover_backup_with_realtime_ownership(
         ),
         None => None,
     };
+    if let Some(doc) = backup_doc.as_mut() {
+        if has_managed_legacy_openai_gateway_url(doc) {
+            doc.remove("openai_base_url");
+        }
+    }
     if backup_doc
         .as_ref()
         .and_then(|doc| doc.get("model_catalog_json"))
@@ -689,6 +736,7 @@ fn restore_config_toml_from_takeover_backup_with_realtime_ownership(
                 .and_then(|provider| provider.as_table())
                 .is_some_and(|provider| is_managed_local_access_client_retry_value(provider, key)))
             .collect();
+        let restore_legacy_openai_url = has_managed_legacy_openai_gateway_url(&current_doc);
         let restore_realtime_sideband = has_managed_realtime_sideband_override(&current_doc)
             || managed_realtime_sideband;
         let cleaned = remove_codex_local_access_config_with_realtime_ownership(
@@ -701,6 +749,12 @@ fn restore_config_toml_from_takeover_backup_with_realtime_ownership(
             crate::modules::codex_config_format::read_codex_config_doc_from_str(&cleaned)
                 .map_err(|e| format!("解析清理后的 Codex config.toml 失败: {}", e))?
         };
+
+        if restore_legacy_openai_url {
+            if let Some(original) = backup_doc.as_ref().and_then(|doc| doc.get("openai_base_url")) {
+                current_doc["openai_base_url"] = original.clone();
+            }
+        }
 
         if restore_realtime_sideband {
             if let Some(original) = backup_doc

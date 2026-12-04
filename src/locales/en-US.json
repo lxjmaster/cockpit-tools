@@ -4127,6 +4127,7 @@
       "apiKeyHiddenHint": "API Key hidden. Click to show.",
       "modelCatalog": {
         "launchHint": "Launch Codex from Cockpit with this account to apply your saved model settings.",
+        "restartHint": "The list is saved in Cockpit. Enable this account and launch Codex to use it.",
         "label": "Model List",
         "fetch": "Fetch from Provider",
         "fetching": "Fetching...",
@@ -4134,6 +4135,8 @@
         "placeholder": "Enter one model ID per line, or separate IDs with commas.",
         "editHint": "Fetched models are added to this draft only. Review and edit them before saving.",
         "syncToggle": "Sync Provider Models to Codex",
+        "syncApiService": "Sync provider models to API Service",
+        "syncApiServiceDescription": "Use this model list once the account joins the API Service pool.",
         "syncDescription": "This list is applied when you launch Codex from Cockpit with this account. An existing custom model catalog takes precedence.",
         "fetchCredentialsRequired": "Enter the API Key and Base URL first.",
         "fetchEmpty": "The provider returned no models. The current list was kept.",

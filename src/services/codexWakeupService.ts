@@ -2,6 +2,9 @@ import type { LocalHistoryRead } from '../hooks/useLocalHistory';
 import { invoke } from '@tauri-apps/api/core';
 import {
   CodexCliStatus,
+  CodexLocalTaskConfig,
+  CodexLocalTaskResult,
+  CodexLocalTaskReadiness,
   CodexWakeupBatchResult,
   CodexWakeupHistoryItem,
   CodexWakeupModelPreset,
@@ -63,6 +66,43 @@ interface RawCodexWakeupTask {
   nextRunAt?: number;
   executionMode?: string;
   confirmTimeoutMinutes?: number;
+  executionBackend?: CodexWakeupTask['execution_backend'];
+  localExecution?: RawLocalTaskConfig;
+  localResult?: RawLocalTaskResult;
+}
+
+interface RawLocalTaskResult {
+  executionStatus: string;
+  businessStatus: string;
+  evidenceLevel: string;
+  toolCount: number;
+  blockedReason?: string;
+}
+
+function fromRawLocalResult(raw?: RawLocalTaskResult): CodexLocalTaskResult | undefined {
+  return raw ? {
+    execution_status: raw.executionStatus, business_status: raw.businessStatus,
+    evidence_level: raw.evidenceLevel, tool_count: raw.toolCount, blocked_reason: raw.blockedReason,
+  } : undefined;
+}
+
+interface RawLocalTaskConfig {
+  workingDirectory: string;
+  configSourceHome?: string;
+  profileName?: string;
+  sandboxMode: CodexLocalTaskConfig['sandbox_mode'];
+  networkAccess: boolean;
+  networkPolicy?: CodexLocalTaskConfig['network_policy'];
+  modelSource?: { kind: 'local_config' | 'account' | 'api_service_pool'; apiKeyId?: string };
+  additionalWritableDirectories: string[];
+  requiredDependencies: {
+    commands: string[];
+    skills: string[];
+    mcpServers: string[];
+  };
+  timeoutSeconds: number;
+  workflow?: CodexLocalTaskConfig['workflow'];
+  toolWriteAuthorizations?: string[];
 }
 
 interface RawCodexWakeupModelPreset {
@@ -103,6 +143,7 @@ interface RawCodexWakeupHistoryItem {
   cliPath?: string;
   quotaBefore?: RawCodexQuotaSnapshot;
   quotaAfter?: RawCodexQuotaSnapshot;
+  localResult?: RawLocalTaskResult;
 }
 
 interface RawCodexWakeupState {
@@ -156,6 +197,34 @@ function fromRawCliStatus(raw: RawCodexCliStatus): CodexCliStatus {
   };
 }
 
+function toRawLocalConfig(config: CodexLocalTaskConfig): RawLocalTaskConfig {
+  return {
+    workingDirectory: config.working_directory,
+    configSourceHome: config.config_source_home,
+    profileName: config.profile_name,
+    sandboxMode: config.sandbox_mode,
+    networkAccess: config.network_access,
+    networkPolicy: config.network_policy,
+    modelSource: config.model_source ? {
+      kind: config.model_source.kind,
+      ...(config.model_source.kind === 'api_service_pool' ? { apiKeyId: config.model_source.api_key_id } : {}),
+    } : undefined,
+    additionalWritableDirectories: config.additional_writable_directories,
+    requiredDependencies: {
+      commands: config.required_dependencies.commands,
+      skills: config.required_dependencies.skills,
+      mcpServers: config.required_dependencies.mcp_servers,
+    },
+    timeoutSeconds: config.timeout_seconds,
+    workflow: config.workflow,
+    toolWriteAuthorizations: config.tool_write_authorizations,
+  };
+}
+
+export async function getCodexLocalTaskReadiness(config: CodexLocalTaskConfig): Promise<CodexLocalTaskReadiness> {
+  return invoke<CodexLocalTaskReadiness>('codex_wakeup_local_readiness', { config: toRawLocalConfig(config) });
+}
+
 function toRawTask(task: CodexWakeupTask): RawCodexWakeupTask {
   return {
     id: task.id,
@@ -188,6 +257,8 @@ function toRawTask(task: CodexWakeupTask): RawCodexWakeupTask {
     nextRunAt: task.next_run_at,
     executionMode: task.execution_mode,
     confirmTimeoutMinutes: task.confirm_timeout_minutes,
+    executionBackend: task.execution_backend,
+    localExecution: task.local_execution ? toRawLocalConfig(task.local_execution) : undefined,
   };
 }
 
@@ -223,6 +294,30 @@ function fromRawTask(raw: RawCodexWakeupTask): CodexWakeupTask {
     next_run_at: raw.nextRunAt,
     execution_mode: raw.executionMode as 'auto' | 'confirm' | undefined,
     confirm_timeout_minutes: raw.confirmTimeoutMinutes,
+    local_result: fromRawLocalResult(raw.localResult),
+    execution_backend: raw.executionBackend,
+    local_execution: raw.localExecution ? {
+      working_directory: raw.localExecution.workingDirectory,
+      config_source_home: raw.localExecution.configSourceHome,
+      profile_name: raw.localExecution.profileName,
+      sandbox_mode: raw.localExecution.sandboxMode,
+      network_access: raw.localExecution.networkAccess,
+      network_policy: raw.localExecution.networkPolicy,
+      model_source: raw.localExecution.modelSource ? (
+        raw.localExecution.modelSource.kind === 'api_service_pool'
+          ? { kind: 'api_service_pool', api_key_id: raw.localExecution.modelSource.apiKeyId }
+          : { kind: raw.localExecution.modelSource.kind }
+      ) : undefined,
+      additional_writable_directories: raw.localExecution.additionalWritableDirectories ?? [],
+      required_dependencies: {
+        commands: raw.localExecution.requiredDependencies?.commands ?? [],
+        skills: raw.localExecution.requiredDependencies?.skills ?? [],
+        mcp_servers: raw.localExecution.requiredDependencies?.mcpServers ?? [],
+      },
+      timeout_seconds: raw.localExecution.timeoutSeconds,
+      workflow: raw.localExecution.workflow,
+      tool_write_authorizations: raw.localExecution.toolWriteAuthorizations,
+    } : undefined,
   };
 }
 
@@ -280,6 +375,7 @@ function fromRawHistoryItem(raw: RawCodexWakeupHistoryItem): CodexWakeupHistoryI
     cli_path: raw.cliPath,
     quota_before: fromRawQuotaSnapshot(raw.quotaBefore),
     quota_after: fromRawQuotaSnapshot(raw.quotaAfter),
+    local_result: fromRawLocalResult(raw.localResult),
   };
 }
 
@@ -412,6 +508,30 @@ export async function runCodexWakeupTask(taskId: string, runId: string): Promise
 
 export async function cancelCodexWakeupScope(cancelScopeId: string): Promise<void> {
   return await invoke('codex_wakeup_cancel_scope', { cancelScopeId });
+}
+
+export interface CodexLocalRunReconciliation {
+  resolved: boolean;
+  process_clear: boolean;
+  unknown_operations: number;
+  requires_manual_review: boolean;
+  artifact_directory: string;
+  message: string;
+}
+
+export async function reconcileCodexLocalRun(
+  runId: string,
+  effectsReviewed = false,
+): Promise<CodexLocalRunReconciliation> {
+  const raw = await invoke<{
+    resolved: boolean; processClear: boolean; unknownOperations: number;
+    requiresManualReview: boolean; artifactDirectory: string; message: string;
+  }>('codex_wakeup_reconcile_local_run', { runId, effectsReviewed });
+  return {
+    resolved: raw.resolved, process_clear: raw.processClear, unknown_operations: raw.unknownOperations,
+    requires_manual_review: raw.requiresManualReview, artifact_directory: raw.artifactDirectory,
+    message: raw.message,
+  };
 }
 
 export async function releaseCodexWakeupScope(cancelScopeId: string): Promise<void> {

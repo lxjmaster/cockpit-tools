@@ -24,10 +24,9 @@ function handler(name: string, state: Record<string, any>) {
   };
   visit(source);
   assert.ok(declaration);
-  const fetchBindings = name === 'handleFetchApiModelCatalog' || name === 'handleFetchEditingApiModelCatalog'
-    ? ['effectiveApiKeyInput', 'apiModelFetchWireApi', 'apiModelFetchAuthScheme', 'apiModelFetchKey', 'modelFetchState'] : [];
-  const setup = fetchBindings.map(key => `globalThis.${key} = ${declarations.get(key)!.initializer!.getText(source)};`).join('\n')
-    + (fetchBindings.length ? 'modelFetchState.current.addKey = apiModelFetchKey;' : '');
+  const setup = name === 'handleApiKeyLogin'
+    ? ['effectiveApiKeyInput', 'apiModelFetchWireApi', 'apiModelFetchAuthScheme'].map(key => `globalThis.${key} = ${declarations.get(key)!.initializer!.getText(source)};`).join('\n')
+    : '';
   const code = ts.transpileModule(`${setup}\nglobalThis.run = ${declaration.initializer!.getText(source)}`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
@@ -112,51 +111,88 @@ for (const scheme of ['bearer', 'x-api-key', undefined] as const) {
   });
 }
 
-for (const entry of ['add'] as const) {
-  for (const scheme of ['bearer', 'x-api-key'] as const) {
-    test(`${entry} model discovery forwards the Anthropic protocol and ${scheme} authentication`, async () => {
-      const h = harness();
-      h.state.selectedManagedProvider.wireApi = 'anthropic';
-      h.state.selectedManagedProvider.authScheme = scheme;
-      h.state.editingApiWireApi = 'anthropic';
-      h.state.accounts[0].api_auth_scheme = scheme;
-      let request: any;
-      let draft = '';
-      h.state.listModelProviderModels = async (input: any) => { request = input; return { models: [{ id: 'claude-model' }] }; };
-      h.state.parseApiModelCatalogText = (value: string) => value.split('\n');
-      h.state.setApiModelCatalogFetching = h.state.setEditingApiModelCatalogFetching = () => {};
-      h.state.setApiModelCatalogError = h.state.setEditingApiModelCatalogError = () => {};
-      h.state.setApiModelCatalogInput = h.state.setEditingApiModelCatalogInput = (value: string) => { draft = value; };
-      await handler('handleFetchApiModelCatalog', h.state)();
-      assert.equal(request.wireApi, 'anthropic');
-      assert.equal(request.authScheme, scheme);
-      assert.equal(draft, 'claude-model');
+for (const scheme of ['bearer', 'x-api-key'] as const) {
+  test(`adding an Anthropic account preserves ${scheme} authentication and the API Service model choice`, async () => {
+    const h = harness();
+    Object.assign(h.state.selectedManagedProvider, { wireApi: 'anthropic', authScheme: scheme });
+    const account = h.state.accounts[0];
+    let added: any[] = [];
+    Object.assign(h.state, {
+      page: { setAddStatus() {}, setAddMessage() {} },
+      isCodexApiKeyAccount: () => true,
+      buildApiProviderPayload: () => ({ apiProviderMode: 'custom', apiProviderId: 'provider', apiProviderName: 'Relay' }),
+      managedProviderId: 'provider',
+      newManagedProviderNameInput: '',
+      selectedManagedProviderApiKey: h.state.selectedManagedProvider.apiKeys[0],
+      apiSyncModelCatalogToCodex: false,
+      apiSyncModelCatalogToApiService: true,
+      apiModelCatalogDraft: ['claude-model'],
+      apiModelContextWindowsInput: {},
+      setApiModelCatalogError() {},
+      prefetchCodexLaunchModels() {},
+      fetchAccounts: async () => {},
+      fetchCurrentAccount: async () => {},
+      assignCodexAccountsToTargetGroup: async () => {},
+      syncImportedAccountsToApiService: async () => {},
+      resolveCodexAccountDisplayName: () => account.id,
+      maskAccountText: (value: string) => value,
+      setApiKeyInput() {}, setApiBaseUrlInput() {}, setApiProviderPresetId() {},
+      setManagedProviderId() {}, setManagedProviderApiKeyId() {}, setNewManagedProviderNameInput() {},
+      closeAddModal() {}, setTimeout() {},
+      codexService: { addCodexAccountWithApiKey: async (...args: any[]) => { added = args; return account; } },
     });
-  }
+    await handler('handleApiKeyLogin', h.state)();
+    assert.equal(h.state.apiModelFetchWireApi, 'anthropic');
+    assert.equal(h.state.apiModelFetchAuthScheme, scheme);
+    assert.equal(h.writes[0].wireApi, 'anthropic');
+    assert.equal(h.writes[0].authScheme, scheme);
+    assert.deepEqual(h.writes[0].modelCatalog, ['claude-model']);
+    assert.equal(added[14], scheme);
+    assert.equal(added[15], true);
+  });
 }
 
 test('local Ollama can load models with a blank key and a remote endpoint still needs a key', async () => {
   const h = harness();
-  h.state.selectedManagedProvider = null;
-  h.state.apiProviderPresetId = 'ollama_local';
-  h.state.apiBaseUrlInput = 'http://127.0.0.1:11434/v1';
-  h.state.apiKeyInput = '';
   const requests: any[] = [];
-  h.state.listModelProviderModels = async (request: any) => {
-    requests.push(request);
-    return { models: [{ id: 'local-model' }] };
+  const fetchSource = ts.createSourceFile('fetch.tsx', readFileSync(new URL('../components/codex/CodexProviderModelFetch.tsx', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const component = fetchSource.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === 'CodexProviderModelFetch');
+  assert.ok(component);
+  const dialogSource = ts.createSourceFile('dialog.tsx', readFileSync(new URL('CodexAddAccountDialog.tsx', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  let apiKeyExpression = '';
+  const visit = (node: ts.Node) => {
+    if (ts.isJsxSelfClosingElement(node) && node.tagName.getText(dialogSource) === 'CodexProviderModelCatalog') {
+      const attribute = node.attributes.properties.find((item): item is ts.JsxAttribute => ts.isJsxAttribute(item) && item.name.getText(dialogSource) === 'apiKey');
+      if (attribute?.initializer && ts.isJsxExpression(attribute.initializer)) apiKeyExpression = attribute.initializer.expression!.getText(dialogSource);
+    }
+    ts.forEachChild(node, visit);
   };
-  h.state.parseApiModelCatalogText = (value: string) => value.split('\n');
-  h.state.setApiModelCatalogFetching = () => {};
-  h.state.setApiModelCatalogError = (value: any) => { h.state.modelError = value; };
-  h.state.setApiModelCatalogInput = (value: string) => { h.state.modelDraft = value; };
-  await handler('handleFetchApiModelCatalog', h.state)();
-  assert.equal(requests[0].apiKey, resolveOllamaLocalPlaceholderKey(h.state.apiBaseUrlInput));
+  visit(dialogSource);
+  assert.ok(apiKeyExpression);
+  const state: Record<string, any> = {
+    React: { Fragment: 'fragment', createElement: (type: unknown, props: any, ...children: any[]) => ({ type, props, children }) },
+    RefreshCw: 'icon', ModalErrorMessage: 'error', useEffect() {},
+    useState: (initial: unknown) => [initial, () => {}], useRef: (initial: unknown) => ({ current: initial }),
+    useTranslation: () => ({ t: h.state.t }),
+    async listModelProviderModels(request: any) { requests.push(request); return { models: [{ id: 'local-model' }] }; },
+  };
+  vm.runInNewContext(ts.transpileModule(`${component.getText(fetchSource).replace(/^export /, '')}; globalThis.render = CodexProviderModelFetch;`, {
+    fileName: 'fetch.tsx', compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
+  }).outputText, state);
+  const render = (baseUrl: string) => {
+    const apiKey = vm.runInNewContext(apiKeyExpression, { apiKeyInput: '', localPlaceholderKey: resolveOllamaLocalPlaceholderKey(baseUrl) });
+    const wireApi = resolveCodexProviderCapabilityProfile({ baseUrl, presetId: 'ollama_local' }).wireApi;
+    const tree = state.render({ baseUrl, apiKey, wireApi, onModels: (models: string[]) => { h.state.modelDraft = models.join('\n'); } });
+    return tree.children.find((child: any) => child.type === 'button');
+  };
+  const local = render('http://127.0.0.1:11434/v1');
+  assert.equal(local.props.disabled, false);
+  local.props.onClick();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(requests[0].apiKey, resolveOllamaLocalPlaceholderKey('http://127.0.0.1:11434/v1'));
   assert.equal(requests[0].wireApi, 'chat_completions');
   assert.equal(h.state.modelDraft, 'local-model');
-
-  h.state.apiBaseUrlInput = 'https://ollama.com/v1';
-  await handler('handleFetchApiModelCatalog', h.state)();
+  const remote = render('https://ollama.com/v1');
+  assert.equal(remote.props.disabled, true);
   assert.equal(requests.length, 1);
-  assert.equal(h.state.modelError, 'codex.api.modelCatalog.fetchCredentialsRequired');
 });

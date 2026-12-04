@@ -13,6 +13,7 @@ function nodes(value: any): Node[] {
 function loadDialog(window: EventTarget) {
   return loadHookModule(new URL('./CodexAddAccountDialog.tsx', import.meta.url), {
     'react-dom': { createPortal: (value: unknown) => value },
+    '../components/codex/CodexProviderModelCatalog': { CodexProviderModelCatalog: 'ProviderModelCatalog' },
     '../components/codex/OpenAIUsageSettingsDialog': { OpenAIUsageKeyField: 'UsageKeyField' },
     '../components/codex/ChatGptPlanDialog': { ChatGptPlanDialog: 'PlanDialog' },
     '../components/ModalErrorMessage': { ModalErrorMessage: 'ErrorMessage' },

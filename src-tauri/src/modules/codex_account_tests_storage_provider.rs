@@ -2153,9 +2153,11 @@ supports_websockets = false
             Some("Relay Key".to_string()),
             None,
             None,
+            Some(true),
         )
         .expect("create API key account");
         assert!(created.api_sync_model_catalog_to_codex);
+        assert!(created.api_sync_model_catalog_to_api_service);
 
         let updated = upsert_api_key_account(
             api_key,
@@ -2173,9 +2175,12 @@ supports_websockets = false
             None,
             None,
             None,
+            None,
         )
         .expect("upsert API key account without sync preference");
         assert!(updated.api_sync_model_catalog_to_codex);
+        assert!(updated.api_sync_model_catalog_to_api_service);
+        assert!(load_account(&updated.id).unwrap().api_sync_model_catalog_to_api_service);
 
         let profile_dir = env.home_dir.join("instance-profile");
         write_account_bundle_to_dir(&profile_dir, &updated)

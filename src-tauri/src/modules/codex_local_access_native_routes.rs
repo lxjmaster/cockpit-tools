@@ -615,11 +615,9 @@ fn native_plan_account_model(
         {
             // This service-only OAuth projection has its own server catalog,
             // not a normal provider's catalog-synchronization preference.
-            return native_chatgpt_plan_model(
-                &plan.codex_catalog,
-                account,
-                native_automatic_canonical_model(collection, &model),
-            );
+            let model = native_automatic_canonical_model(collection, &model);
+            let upstream = native_account_mapped_model(account, model).unwrap_or(model);
+            return native_chatgpt_plan_model(&plan.codex_catalog, account, upstream);
         }
         let upstream = native_automatic_account_model(collection, account, &model, &plan.codex_catalog)?;
         return if native_is_chatgpt_plan_account(account) {

@@ -50,6 +50,20 @@ pub(super) fn preserve_run_metadata(next: &mut CodexWakeupState, current: &Codex
             task.last_success_count = saved.last_success_count;
             task.last_failure_count = saved.last_failure_count;
             task.last_duration_ms = saved.last_duration_ms;
+            task.local_result = is_local_task(task)
+                .then(|| saved.local_result.clone())
+                .flatten();
+            if (is_local_task(task) || is_local_task(saved))
+                && crate::modules::codex_local_tasks::task_revision(task)
+                    != crate::modules::codex_local_tasks::task_revision(saved)
+            {
+                task.local_result = None;
+                task.last_status = None;
+                task.last_message = None;
+                task.last_success_count = None;
+                task.last_failure_count = None;
+                task.last_duration_ms = None;
+            }
         }
     }
 }
@@ -72,7 +86,11 @@ fn claim_in_state(
         return None;
     }
     task.last_run_at = Some(now);
-    if task.quota_reset_plan.as_ref().is_some_and(|plan| plan.reset_at <= now) {
+    if task
+        .quota_reset_plan
+        .as_ref()
+        .is_some_and(|plan| plan.reset_at <= now)
+    {
         task.quota_reset_plan = None;
     }
     task.last_status = Some(
@@ -151,7 +169,8 @@ pub fn claim_task_run(
 fn dispatch_settings(task: &CodexWakeupTask) -> serde_json::Value {
     serde_json::json!({"account_ids":task.account_ids,"use_api_service_pool":task.use_api_service_pool,"prompt":task.prompt,"model":task.model,
         "model_display_name":task.model_display_name,"model_reasoning_effort":task.model_reasoning_effort,
-        "schedule":task.schedule,"execution_mode":task.execution_mode,"timeout":task.confirm_timeout_minutes})
+        "schedule":task.schedule,"execution_mode":task.execution_mode,"timeout":task.confirm_timeout_minutes,
+        "execution_backend":task.execution_backend,"local_execution":task.local_execution})
 }
 
 /// Revalidate the exact claimed configuration after approval, before model I/O.
@@ -237,6 +256,9 @@ fn recover_interrupted_runs_with(
 ) -> Result<bool, String> {
     let mut changed = false;
     for task in &mut state.tasks {
+        if is_local_task(task) {
+            continue;
+        }
         if !matches!(
             task.last_status.as_deref(),
             Some("running" | "pending_confirmation")
@@ -370,7 +392,10 @@ mod tests {
         let encoded = serde_json::to_string(&state).unwrap();
         let mut restored: CodexWakeupState = serde_json::from_str(&encoded).unwrap();
         record_dispatch_failure(&mut restored.tasks[0], "CODEX_CONFIRMATION_EXPIRED");
-        assert_eq!(restored.tasks[0].last_message.as_deref(), Some("CODEX_CONFIRMATION_EXPIRED"));
+        assert_eq!(
+            restored.tasks[0].last_message.as_deref(),
+            Some("CODEX_CONFIRMATION_EXPIRED")
+        );
         assert_eq!(restored.tasks[0].last_success_count, None);
         assert_eq!(restored.tasks[0].last_failure_count, None);
         assert!(claim_in_state(&mut restored, "task-1", Some(100), true, 180).is_none());
@@ -400,7 +425,10 @@ mod tests {
         .unwrap());
         let mut reloaded = restarted.load().unwrap();
         assert_eq!(reloaded.tasks[0].last_status.as_deref(), Some("error"));
-        assert_eq!(reloaded.tasks[0].last_message.as_deref(), Some("CODEX_WAKEUP_RUN_INTERRUPTED"));
+        assert_eq!(
+            reloaded.tasks[0].last_message.as_deref(),
+            Some("CODEX_WAKEUP_RUN_INTERRUPTED")
+        );
         assert_eq!(reloaded.tasks[0].last_failure_count, None);
         assert_eq!(reloaded.tasks[0].last_run_at, Some(120));
         assert!(claim_in_state(&mut reloaded, "task-1", Some(100), true, 180).is_none());

@@ -701,6 +701,7 @@ export async function addCodexAccountWithApiKey(
   apiSyncModelCatalogToCodex?: boolean,
   apiModelContextWindows?: Record<string, number>,
   apiAuthScheme?: "x-api-key" | "bearer",
+  apiSyncModelCatalogToApiService?: boolean,
 ): Promise<CodexAccount> {
   return await invoke('add_codex_account_with_api_key', {
     apiKey,
@@ -710,6 +711,7 @@ export async function addCodexAccountWithApiKey(
     apiProviderName: apiProviderName ?? null,
     apiModelCatalog: apiModelCatalog ?? null,
     apiSyncModelCatalogToCodex: apiSyncModelCatalogToCodex ?? null,
+    apiSyncModelCatalogToApiService: apiSyncModelCatalogToApiService ?? null,
     apiWireApi: apiWireApi ?? null,
     apiAuthScheme: apiAuthScheme ?? null,
     apiSupportsWebsockets: apiSupportsWebsockets ?? false,

@@ -22,6 +22,7 @@ async fn automation_parallel_provider_imports_and_member_changes_keep_every_acco
                     Some(CodexApiProviderMode::Custom), Some("relay".into()), Some("Relay".into()),
                     vec!["model-a".into()], Some(false), Some("responses".into()), false, false,
                     HashMap::new(), None, Some(format!("Relay {index}")), None, None,
+                    None,
                 ).unwrap()
             })
         }).collect::<Vec<_>>();
@@ -144,6 +145,7 @@ fn full_key_edit_migrates_persisted_references_and_failed_edits_remain_retryable
         false,
         false,
         HashMap::new(),
+        None,
         None,
         None,
         None,

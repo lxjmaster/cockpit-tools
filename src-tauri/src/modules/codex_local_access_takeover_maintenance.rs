@@ -374,6 +374,7 @@ fn maintain_local_access_profile(
     {
         doc["experimental_realtime_ws_base_url"] = value(next_base);
     }
+    sync_legacy_openai_gateway_url(&mut doc, Some(&old_base));
     let config = crate::modules::codex_config_format::codex_config_doc_to_string(&mut doc);
     let original_config =
         std::fs::read_to_string(&config_path).map_err(|error| error.to_string())?;

@@ -186,7 +186,12 @@ test('a legacy account catalog survives editing, reopening and enabling its prov
   assert.deepEqual(enables[0][5], [visionModel, 'gpt-image-2']);
   assert.deepEqual(enables[0][13], { [visionModel]: 128000 });
   assert.equal(enables[0][8], visionModel);
+  assert.equal(enables[0][12], undefined, 'keep the existing account choice');
   assert.deepEqual(prefetched, [account]);
+  h.state.accounts = [];
+  await bind('handleEnableProvider', h.state)(provider, key, 'instance', 'Test instance');
+  assert.equal(enables[1][12], true, 'write the provider catalog when enabling a new Responses account');
+  h.state.accounts = [account];
 
   h.openAccount();
   assert.equal(h.state.form.modelCatalogText, `${visionModel}\ngpt-image-2`);

@@ -1,6 +1,6 @@
+use super::wakeup_history_store::{self, HistoryRow, HistoryStore};
 use crate::models::codex::CodexAccount;
 use crate::modules::{account, codex_account, codex_local_access, logger, process};
-use super::wakeup_history_store::{self, HistoryRow, HistoryStore};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
@@ -227,6 +227,12 @@ pub struct CodexWakeupTask {
     pub execution_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm_timeout_minutes: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_backend: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_execution: Option<crate::modules::codex_local_tasks::LocalTaskConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_result: Option<crate::modules::codex_local_tasks::LocalTaskResult>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -294,6 +300,8 @@ pub struct CodexWakeupHistoryItem {
     pub quota_before: Option<CodexQuotaSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_after: Option<CodexQuotaSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_result: Option<crate::modules::codex_local_tasks::LocalTaskResult>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -478,6 +486,7 @@ pub fn cancel_wakeup_scope(cancel_scope_id: &str) -> Result<(), String> {
     // Keep the flag until release: cancelling before run_batch resolves its
     // scope must not silently create a new, uncancelled run.
     flag.store(true, Ordering::SeqCst);
+    crate::modules::codex_local_tasks::cancel_scope(scope_id)?;
     Ok(())
 }
 
@@ -537,7 +546,8 @@ fn default_reasoning_efforts_for_model(model: &str) -> Vec<String> {
         ]
     } else if model.trim().eq_ignore_ascii_case("gpt-6.1-sol")
         || model.trim().eq_ignore_ascii_case("gpt-6.1-terra")
-        || crate::modules::codex_model_catalog::GPT_6_2_MODELS.iter()
+        || crate::modules::codex_model_catalog::GPT_6_2_MODELS
+            .iter()
             .any(|id| model.trim().eq_ignore_ascii_case(id))
     {
         vec!["low", "medium", "high", "xhigh", "max", "ultra"]
@@ -698,10 +708,16 @@ fn ensure_gpt_6_sol_luna_model_presets(state: &mut CodexWakeupState) -> bool {
     }
 
     let defaults = default_model_presets();
-    let mut insert_at = state.model_presets.iter()
+    let mut insert_at = state
+        .model_presets
+        .iter()
         .position(|preset| preset.model.trim().eq_ignore_ascii_case("gpt-6.1-terra"))
-        .or_else(|| state.model_presets.iter()
-            .position(|preset| preset.model.trim().eq_ignore_ascii_case("gpt-6-astra")))
+        .or_else(|| {
+            state
+                .model_presets
+                .iter()
+                .position(|preset| preset.model.trim().eq_ignore_ascii_case("gpt-6-astra"))
+        })
         .map(|index| index + 1)
         .unwrap_or(0);
     for model in ["gpt-6-sol", "gpt-6-luna"] {
@@ -930,8 +946,12 @@ fn ensure_gpt_6_1_sol_model_preset(state: &mut CodexWakeupState) -> bool {
     let defaults = default_model_presets();
     let unchanged = defaults
         .iter()
-        .filter(|preset| preset.model != "gpt-6.1-sol" && preset.model != "gpt-6.1-terra"
-            && !crate::modules::codex_model_catalog::GPT_6_2_MODELS.contains(&preset.model.as_str()))
+        .filter(|preset| {
+            preset.model != "gpt-6.1-sol"
+                && preset.model != "gpt-6.1-terra"
+                && !crate::modules::codex_model_catalog::GPT_6_2_MODELS
+                    .contains(&preset.model.as_str())
+        })
         .all(|preset| {
             state
                 .model_presets
@@ -950,20 +970,31 @@ fn ensure_gpt_6_1_sol_model_preset(state: &mut CodexWakeupState) -> bool {
 }
 
 fn ensure_gpt_6_1_terra_model_preset(state: &mut CodexWakeupState) -> bool {
-    if state.model_preset_migrations.iter()
+    if state
+        .model_preset_migrations
+        .iter()
         .any(|id| id == GPT_6_1_TERRA_MODEL_PRESET_MIGRATION_ID)
     {
         return false;
     }
-    state.model_preset_migrations.push(GPT_6_1_TERRA_MODEL_PRESET_MIGRATION_ID.into());
-    if !state.model_presets.iter()
+    state
+        .model_preset_migrations
+        .push(GPT_6_1_TERRA_MODEL_PRESET_MIGRATION_ID.into());
+    if !state
+        .model_presets
+        .iter()
         .any(|preset| preset.model.trim().eq_ignore_ascii_case("gpt-6.1-terra"))
     {
-        let insert_at = state.model_presets.iter()
+        let insert_at = state
+            .model_presets
+            .iter()
             .position(|preset| preset.model.trim().eq_ignore_ascii_case("gpt-6-astra"))
-            .map(|index| index + 1).unwrap_or(0);
-        let terra = default_model_presets().into_iter()
-            .find(|preset| preset.model == "gpt-6.1-terra").expect("Terra preset");
+            .map(|index| index + 1)
+            .unwrap_or(0);
+        let terra = default_model_presets()
+            .into_iter()
+            .find(|preset| preset.model == "gpt-6.1-terra")
+            .expect("Terra preset");
         state.model_presets.insert(insert_at, terra);
     }
     true
@@ -980,14 +1011,25 @@ fn apply_model_preset_migrations(state: &mut CodexWakeupState) -> bool {
     changed |= ensure_gpt_6_sol_luna_model_presets(state);
     changed |= ensure_gpt_6_1_sol_model_preset(state);
     changed |= ensure_gpt_6_1_terra_model_preset(state);
-    if !state.model_preset_migrations.iter().any(|id| id == GPT_6_2_MODEL_PRESETS_MIGRATION_ID) {
-        let known_ids: HashSet<String> = state.model_presets.iter()
-            .map(|preset| preset.model.trim().to_ascii_lowercase()).collect();
-        state.model_presets.extend(default_model_presets().into_iter().filter(|preset| {
-            crate::modules::codex_model_catalog::GPT_6_2_MODELS.contains(&preset.model.as_str())
-                && !known_ids.contains(&preset.model)
-        }));
-        state.model_preset_migrations.push(GPT_6_2_MODEL_PRESETS_MIGRATION_ID.into());
+    if !state
+        .model_preset_migrations
+        .iter()
+        .any(|id| id == GPT_6_2_MODEL_PRESETS_MIGRATION_ID)
+    {
+        let known_ids: HashSet<String> = state
+            .model_presets
+            .iter()
+            .map(|preset| preset.model.trim().to_ascii_lowercase())
+            .collect();
+        state
+            .model_presets
+            .extend(default_model_presets().into_iter().filter(|preset| {
+                crate::modules::codex_model_catalog::GPT_6_2_MODELS.contains(&preset.model.as_str())
+                    && !known_ids.contains(&preset.model)
+            }));
+        state
+            .model_preset_migrations
+            .push(GPT_6_2_MODEL_PRESETS_MIGRATION_ID.into());
         changed = true;
     }
     changed |= prefix_builtin_model_preset_names(state);
@@ -1898,7 +1940,11 @@ pub fn get_cli_status() -> CodexCliStatus {
 
 pub fn resolve_cli_runtime() -> Result<CodexCliResolvedRuntime, String> {
     let binary = resolve_binary().map_err(|err| {
-        if err.required_runtime_paths.iter().any(|path| path == REQUIRED_RUNTIME_PATH_CODEX_CLI) {
+        if err
+            .required_runtime_paths
+            .iter()
+            .any(|path| path == REQUIRED_RUNTIME_PATH_CODEX_CLI)
+        {
             "CLI_PATH_NOT_FOUND:codex_cli".to_string()
         } else {
             err.message
@@ -2051,9 +2097,9 @@ fn normalize_schedule(raw: &CodexWakeupSchedule) -> CodexWakeupSchedule {
         } else {
             None
         },
-        quota_reset_delay_minutes: raw.quota_reset_delay_minutes.filter(|&minutes| {
-            normalized_kind == "quota_reset" && minutes > 0
-        }),
+        quota_reset_delay_minutes: raw
+            .quota_reset_delay_minutes
+            .filter(|&minutes| normalized_kind == "quota_reset" && minutes > 0),
         startup_delay_minutes: if normalized_kind == "startup" {
             Some(startup_delay_minutes.unwrap_or(0))
         } else {
@@ -2069,7 +2115,10 @@ pub(crate) fn is_pool_wakeup_account(account: &CodexAccount) -> bool {
 pub(crate) fn resolve_pool_wakeup_account_ids() -> Result<Vec<String>, String> {
     let mut eligible = Vec::new();
     for id in codex_local_access::configured_active_pool_member_ids()? {
-        if codex_account::load_account_checked(&id)?.as_ref().is_some_and(is_pool_wakeup_account) {
+        if codex_account::load_account_checked(&id)?
+            .as_ref()
+            .is_some_and(is_pool_wakeup_account)
+        {
             eligible.push(id);
         }
     }
@@ -2099,6 +2148,10 @@ fn prune_missing_accounts_from_state(
     let mut changed = false;
     let mut kept = Vec::with_capacity(state.tasks.len());
     for mut task in state.tasks.drain(..) {
+        if is_local_task(&task) {
+            kept.push(task);
+            continue;
+        }
         if retain_existing_account_ids(&mut task.account_ids, existing) {
             changed = true;
             task.updated_at = now_ts();
@@ -2144,6 +2197,10 @@ fn remove_task_account_refs(remove_ids: &HashSet<String>) -> Result<(), String> 
     let mut changed = false;
     let mut kept = Vec::with_capacity(state.tasks.len());
     for mut task in state.tasks.drain(..) {
+        if is_local_task(&task) {
+            kept.push(task);
+            continue;
+        }
         let before_len = task.account_ids.len();
         task.account_ids
             .retain(|account_id| !remove_ids.contains(account_id.trim()));
@@ -2164,7 +2221,9 @@ fn remove_task_account_refs(remove_ids: &HashSet<String>) -> Result<(), String> 
     state.tasks = kept;
     // Normalize + refresh schedules before writing, without re-entering load_state locks.
     state.tasks = state.tasks.iter().map(normalize_task).collect();
-    state.tasks.retain(|task| task.use_api_service_pool || !task.account_ids.is_empty());
+    state.tasks.retain(|task| {
+        is_local_task(task) || task.use_api_service_pool || !task.account_ids.is_empty()
+    });
     prune_missing_indexed_accounts(&mut state)?;
     store.save_rules(&state, &[])?;
     crate::modules::codex_wakeup_scheduler::cancel_disabled_tasks(&state);
@@ -2174,6 +2233,90 @@ fn remove_task_account_refs(remove_ids: &HashSet<String>) -> Result<(), String> 
         state.tasks.len()
     ));
     Ok(())
+}
+
+pub fn is_local_task(task: &CodexWakeupTask) -> bool {
+    task.execution_backend.as_deref() == Some("codex_exec")
+}
+
+pub fn validate_execution_backend(task: &CodexWakeupTask) -> Result<(), String> {
+    validate_execution_backend_with_directories(task, true)
+}
+
+fn validate_execution_backend_with_directories(
+    task: &CodexWakeupTask,
+    check_directories: bool,
+) -> Result<(), String> {
+    if task.execution_mode.as_deref().is_some_and(|mode| {
+        !matches!(mode.trim(), "" | "auto" | "confirm")
+    }) {
+        return Err("CODEX_CONFIRMATION_MODE_INVALID".into());
+    }
+    match task.execution_backend.as_deref().unwrap_or("api_direct") {
+        "api_direct" => Ok(()),
+        "codex_exec" => {
+            let config = task
+                .local_execution
+                .as_ref()
+                .ok_or("CODEX_LOCAL_CONFIGURATION_REQUIRED")?;
+            if config.uses_account() && (task.use_api_service_pool || task.account_ids.len() != 1) {
+                return Err("CODEX_LOCAL_REQUIRES_ONE_ACCOUNT".into());
+            }
+            if task.schedule.kind == "quota_reset" {
+                return Err("CODEX_LOCAL_QUOTA_SCHEDULE_UNSUPPORTED".into());
+            }
+            let ready_to_run = task.enabled && check_directories;
+            if ready_to_run {
+                validate_local_working_directory(&config.working_directory)?;
+            }
+            config.validate(ready_to_run)?;
+            if ready_to_run {
+                config.normalized()?;
+            }
+            Ok(())
+        }
+        _ => Err("CODEX_WAKEUP_BACKEND_INVALID".into()),
+    }
+}
+
+/// Validate the execution directory independently of the broader local config
+/// so legacy saved tasks fail with an actionable path-specific error.
+pub fn validate_local_working_directory(value: &str) -> Result<PathBuf, String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Err("CODEX_LOCAL_WORKING_DIRECTORY_MISSING".into());
+    }
+    let path = if value == "~" || value.starts_with("~/") {
+        let home = dirs::home_dir().ok_or("CODEX_LOCAL_HOME_UNAVAILABLE")?;
+        if value == "~" {
+            home
+        } else {
+            home.join(&value[2..])
+        }
+    } else {
+        PathBuf::from(value)
+    };
+    if !path.is_absolute() {
+        return Err("CODEX_LOCAL_WORKING_DIRECTORY_MUST_BE_ABSOLUTE".into());
+    }
+    if !path.exists() {
+        return Err(format!(
+            "CODEX_LOCAL_WORKING_DIRECTORY_UNAVAILABLE:{}",
+            path.display()
+        ));
+    }
+    if !path.is_dir() {
+        return Err(format!(
+            "CODEX_LOCAL_WORKING_DIRECTORY_NOT_DIRECTORY:{}",
+            path.display()
+        ));
+    }
+    path.canonicalize().map_err(|_| {
+        format!(
+            "CODEX_LOCAL_WORKING_DIRECTORY_UNAVAILABLE:{}",
+            path.display()
+        )
+    })
 }
 
 fn normalize_task(raw: &CodexWakeupTask) -> CodexWakeupTask {
@@ -2186,7 +2329,13 @@ fn normalize_task(raw: &CodexWakeupTask) -> CodexWakeupTask {
         .collect();
     account_ids.sort();
     account_ids.dedup();
-    if raw.use_api_service_pool {
+    if raw.use_api_service_pool
+        || (is_local_task(raw)
+            && raw
+                .local_execution
+                .as_ref()
+                .is_some_and(|c| !c.uses_account()))
+    {
         account_ids.clear();
     }
 
@@ -2251,6 +2400,12 @@ fn normalize_task(raw: &CodexWakeupTask) -> CodexWakeupTask {
             .map(|item| item.trim().to_string())
             .filter(|item| !item.is_empty()),
         confirm_timeout_minutes: raw.confirm_timeout_minutes.map(|value| value.max(1)),
+        execution_backend: raw.execution_backend.clone(),
+        local_execution: raw
+            .local_execution
+            .as_ref()
+            .map(|config| config.normalized().unwrap_or_else(|_| config.clone())),
+        local_result: raw.local_result.clone(),
     }
 }
 
@@ -2358,16 +2513,26 @@ pub(super) use task_state::save_quota_reset_plans;
 pub fn load_overview() -> Result<CodexWakeupOverview, String> {
     let runtime = wakeup_runtime_status();
     let state = load_state()?;
-    Ok(CodexWakeupOverview {
-        runtime,
-        state,
-    })
+    Ok(CodexWakeupOverview { runtime, state })
 }
 
 pub fn save_state(next_state: &CodexWakeupState) -> Result<CodexWakeupState, String> {
     let _lock = TASKS_LOCK.lock().map_err(|_| "获取 Codex 唤醒任务锁失败")?;
     let _file_lock = task_state::lock_task_state()?;
     let current_state = read_state_file()?;
+    for task in &next_state.tasks {
+        let unchanged_context = current_state.tasks.iter().any(|previous| {
+            previous.id == task.id.trim()
+                && previous.enabled
+                && previous.execution_backend == task.execution_backend
+                && previous.local_execution == task.local_execution
+                && previous.account_ids == task.account_ids
+                && previous.use_api_service_pool == task.use_api_service_pool
+        });
+        // Unchanged tasks may have lost a runtime directory since their last
+        // save. They must not prevent editing or pausing another task.
+        validate_execution_backend_with_directories(task, !unchanged_context)?;
+    }
     let mut seen = HashSet::new();
     let mut preset_seen = HashSet::new();
     let mut state = CodexWakeupState {
@@ -2378,7 +2543,9 @@ pub fn save_state(next_state: &CodexWakeupState) -> Result<CodexWakeupState, Str
             .map(normalize_task)
             .filter(|task| {
                 !task.id.is_empty()
-                    && (task.use_api_service_pool || !task.account_ids.is_empty())
+                    && (is_local_task(task)
+                        || task.use_api_service_pool
+                        || !task.account_ids.is_empty())
                     && seen.insert(task.id.clone())
             })
             .collect(),
@@ -2402,14 +2569,23 @@ pub fn save_state(next_state: &CodexWakeupState) -> Result<CodexWakeupState, Str
 
     // UI snapshots own configuration, never the scheduler's newer run results.
     task_state::preserve_run_metadata(&mut state, &current_state);
+    if current_state.tasks.iter().any(is_local_task) || state.tasks.iter().any(is_local_task) {
+        crate::modules::codex_local_tasks::invalidate_changed_tasks(&state)?;
+    }
 
-    let existing: HashSet<_> = current_state.tasks.iter().map(|task| task.id.as_str()).collect();
+    let existing: HashSet<_> = current_state
+        .tasks
+        .iter()
+        .map(|task| task.id.as_str())
+        .collect();
     let new_tasks: Vec<_> = state
         .tasks
         .iter()
         .filter(|task| !existing.contains(task.id.as_str()))
         .collect();
-    run_store()?.save_rules(&state, &new_tasks)?;
+    let store = run_store()?;
+    store.bind_local_run_revisions(&current_state, &state)?;
+    store.save_rules(&state, &new_tasks)?;
     crate::modules::codex_wakeup_scheduler::cancel_disabled_tasks(&state);
     drop(_file_lock);
     drop(_lock);
@@ -2418,8 +2594,12 @@ pub fn save_state(next_state: &CodexWakeupState) -> Result<CodexWakeupState, Str
 }
 
 impl HistoryRow for CodexWakeupHistoryItem {
-    fn id(&self) -> &str { &self.id }
-    fn timestamp(&self) -> i64 { self.timestamp }
+    fn id(&self) -> &str {
+        &self.id
+    }
+    fn timestamp(&self) -> i64 {
+        self.timestamp
+    }
 }
 
 pub fn schedule_history_migration() -> Result<(), String> {
@@ -2747,6 +2927,7 @@ fn create_failure_record(
         cli_path,
         quota_before: None,
         quota_after: None,
+        local_result: None,
     }
 }
 
@@ -2971,6 +3152,7 @@ async fn run_api_single_account(
                 cli_path: None,
                 quota_before: None,
                 quota_after: None,
+                local_result: None,
             }
         }
         Err(err) => {
@@ -3151,6 +3333,7 @@ async fn run_cli_single_account(
                 cli_path,
                 quota_before: None,
                 quota_after: None,
+                local_result: None,
             }
         }
         Err(err) => {
@@ -3342,6 +3525,7 @@ pub fn update_task_after_run(
     let success_count = records.iter().filter(|item| item.success).count() as u32;
     let failure_count = records.len().saturating_sub(success_count as usize) as u32;
     task.last_run_at = Some(now_ts());
+    task.local_result = None;
     task.last_status = Some(if all_success { "success" } else { "error" }.to_string());
     task.last_message = records
         .iter()
@@ -3357,8 +3541,8 @@ pub fn update_task_after_run(
     } else {
         Some(failure_count)
     };
-    task.last_duration_ms = (!records.is_empty())
-        .then(|| records.iter().filter_map(|record| record.duration_ms).sum());
+    task.last_duration_ms =
+        (!records.is_empty()).then(|| records.iter().filter_map(|record| record.duration_ms).sum());
     task.updated_at = now_ts();
     run_store()?.save_run(task)
 }
@@ -3368,6 +3552,80 @@ pub fn get_task(task_id: &str) -> Result<Option<CodexWakeupTask>, String> {
         .tasks
         .into_iter()
         .find(|item| item.id == task_id))
+}
+
+/// Local queue updates never use the API claim/due-time watermark.
+pub(crate) fn update_local_task_result(
+    task_id: &str,
+    revision: &str,
+    item: &CodexWakeupHistoryItem,
+    finished: bool,
+) -> Result<(), String> {
+    let _lock = TASKS_LOCK.lock().map_err(|_| "CODEX_WAKEUP_LOCK")?;
+    let _file_lock = task_state::lock_task_state()?;
+    let mut state = read_state_file()?;
+    let Some(task) = state.tasks.iter_mut().find(|task| task.id == task_id) else {
+        return Ok(());
+    };
+    if !is_local_task(task) || crate::modules::codex_local_tasks::task_revision(task) != revision {
+        return Ok(());
+    }
+    let local_store = crate::modules::codex_local_task_store::Store::new(
+        data_dir()?.join("codex_local_runs.sqlite"),
+    );
+    let Some(occurrence) = local_store.get(&item.run_id)? else {
+        return Ok(());
+    };
+    if !finished {
+        if !matches!(
+            occurrence.state,
+            crate::modules::codex_local_task_store::OccurrenceState::Queued
+                | crate::modules::codex_local_task_store::OccurrenceState::PendingConfirmation
+                | crate::modules::codex_local_task_store::OccurrenceState::Preparing
+                | crate::modules::codex_local_task_store::OccurrenceState::Running
+        ) || item
+            .local_result
+            .as_ref()
+            .is_some_and(|result| result.execution_status != occurrence.state.as_str())
+        {
+            return Ok(());
+        }
+    }
+    if local_store.list_unfinished()?.iter().any(|run| {
+        run.task_id == task_id
+            && run.id != item.run_id
+            && matches!(
+                run.state,
+                crate::modules::codex_local_task_store::OccurrenceState::Preparing
+                    | crate::modules::codex_local_task_store::OccurrenceState::Running
+            )
+    }) {
+        return Ok(());
+    }
+    task.local_result = item.local_result.clone();
+    task.last_status = Some(
+        if finished {
+            if item.success {
+                "success"
+            } else {
+                "error"
+            }
+        } else {
+            item.local_result
+                .as_ref()
+                .map(|result| result.execution_status.as_str())
+                .unwrap_or("queued")
+        }
+        .into(),
+    );
+    task.last_message = item.error.clone();
+    task.last_success_count = finished.then_some(u32::from(item.success));
+    task.last_failure_count = finished.then_some(u32::from(!item.success));
+    task.last_duration_ms = item.duration_ms;
+    if finished {
+        task.last_run_at = Some(now_ts());
+    }
+    run_store()?.save_run(task)
 }
 
 #[cfg(test)]
@@ -3391,6 +3649,40 @@ mod tests {
         let status = wakeup_runtime_status();
         assert_ne!(status.source.as_deref(), Some("official_chat"));
         assert_ne!(status.message.as_deref(), Some("官方直连对话"));
+    }
+
+    #[test]
+    fn local_working_directory_errors_identify_legacy_path_problems() {
+        assert_eq!(
+            super::validate_local_working_directory(""),
+            Err("CODEX_LOCAL_WORKING_DIRECTORY_MISSING".into())
+        );
+        assert_eq!(
+            super::validate_local_working_directory("relative/project"),
+            Err("CODEX_LOCAL_WORKING_DIRECTORY_MUST_BE_ABSOLUTE".into())
+        );
+        let temporary = tempfile::tempdir().unwrap();
+        let file = temporary.path().join("file");
+        fs::write(&file, "fixture").unwrap();
+        assert_eq!(
+            super::validate_local_working_directory(file.to_str().unwrap()),
+            Err(format!(
+                "CODEX_LOCAL_WORKING_DIRECTORY_NOT_DIRECTORY:{}",
+                file.display()
+            ))
+        );
+        let missing = temporary.path().join("missing");
+        assert_eq!(
+            super::validate_local_working_directory(missing.to_str().unwrap()),
+            Err(format!(
+                "CODEX_LOCAL_WORKING_DIRECTORY_UNAVAILABLE:{}",
+                missing.display()
+            ))
+        );
+        assert_eq!(
+            super::validate_local_working_directory(temporary.path().to_str().unwrap()).unwrap(),
+            temporary.path().canonicalize().unwrap()
+        );
     }
 
     fn model_preset(id: &str, name: &str, model: &str) -> CodexWakeupModelPreset {
@@ -3436,6 +3728,9 @@ mod tests {
             quota_reset_plan: None,
             execution_mode: None,
             confirm_timeout_minutes: None,
+            execution_backend: None,
+            local_execution: None,
+            local_result: None,
         }
     }
 
@@ -3512,27 +3807,49 @@ mod tests {
     #[test]
     fn gpt_6_1_terra_wakeup_upgrade_is_idempotent_and_respects_custom_presets() {
         let mut state = CodexWakeupState {
-            enabled: false, tasks: vec![], model_presets: default_model_presets(),
+            enabled: false,
+            tasks: vec![],
+            model_presets: default_model_presets(),
             model_preset_migrations: vec![],
         };
-        state.model_presets.retain(|preset| preset.model != "gpt-6.1-terra");
+        state
+            .model_presets
+            .retain(|preset| preset.model != "gpt-6.1-terra");
         assert!(apply_model_preset_migrations(&mut state));
         let terra = &state.model_presets[2];
         assert_eq!(terra.model, "gpt-6.1-terra");
-        assert_eq!(terra.allowed_reasoning_efforts, vec!["low", "medium", "high", "xhigh", "max", "ultra"]);
+        assert_eq!(
+            terra.allowed_reasoning_efforts,
+            vec!["low", "medium", "high", "xhigh", "max", "ultra"]
+        );
         assert_eq!(terra.default_reasoning_effort, "medium");
         assert!(!apply_model_preset_migrations(&mut state));
         let serialized = serde_json::to_vec(&state).unwrap();
         let mut restored: CodexWakeupState = serde_json::from_slice(&serialized).unwrap();
-        restored.model_presets.retain(|preset| preset.model != "gpt-6.1-terra");
+        restored
+            .model_presets
+            .retain(|preset| preset.model != "gpt-6.1-terra");
         assert!(!apply_model_preset_migrations(&mut restored));
-        assert!(!restored.model_presets.iter().any(|preset| preset.model == "gpt-6.1-terra"));
-        let terra = state.model_presets.iter_mut().find(|preset| preset.model == "gpt-6.1-terra").unwrap();
+        assert!(!restored
+            .model_presets
+            .iter()
+            .any(|preset| preset.model == "gpt-6.1-terra"));
+        let terra = state
+            .model_presets
+            .iter_mut()
+            .find(|preset| preset.model == "gpt-6.1-terra")
+            .unwrap();
         terra.name = "My Terra".into();
         terra.allowed_reasoning_efforts = vec!["high".into()];
-        state.model_preset_migrations.retain(|id| id != super::GPT_6_1_TERRA_MODEL_PRESET_MIGRATION_ID);
+        state
+            .model_preset_migrations
+            .retain(|id| id != super::GPT_6_1_TERRA_MODEL_PRESET_MIGRATION_ID);
         assert!(apply_model_preset_migrations(&mut state));
-        let terra = state.model_presets.iter().filter(|preset| preset.model == "gpt-6.1-terra").collect::<Vec<_>>();
+        let terra = state
+            .model_presets
+            .iter()
+            .filter(|preset| preset.model == "gpt-6.1-terra")
+            .collect::<Vec<_>>();
         assert_eq!(terra.len(), 1);
         assert_eq!(terra[0].name, "My Terra");
         assert_eq!(terra[0].allowed_reasoning_efforts, vec!["high"]);

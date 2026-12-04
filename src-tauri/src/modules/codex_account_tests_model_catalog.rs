@@ -2784,3 +2784,29 @@ multi_agent = true
         let content = fs::read_to_string(&config_path).expect("read config");
         assert!(!content.contains("supports_standalone_web_search"));
     }
+
+#[test]
+fn local_gateway_projection_keeps_legacy_openai_route_across_refreshes() {
+    let dir = make_temp_dir("gateway-legacy-openai-projection");
+    let mut provider = ApiProviderConfig {
+        mode: CodexApiProviderMode::Custom,
+        base_url: Some("http://localhost:14998/v1".into()),
+        provider_id: Some(CODEX_RUNTIME_MODEL_PROVIDER_ID.into()),
+        provider_name: Some("Local gateway".into()),
+    };
+    for (url, bound, expected) in [
+        ("http://localhost:14998/v1", false, Some("http://localhost:14998/v1")),
+        ("http://localhost:14998/v1", false, Some("http://localhost:14998/v1")),
+        ("http://localhost:14999/v1", false, Some("http://localhost:14999/v1")),
+        ("http://localhost:14999/v1", true, None),
+        ("https://relay.example/v1", false, None),
+    ] {
+        provider.base_url = Some(url.into());
+        write_api_key_bearer_provider_override_to_config_toml(
+            &dir, &provider, "agt_codex_test_only", true, true, bound, "responses",
+        ).unwrap();
+        let doc = fs::read_to_string(dir.join("config.toml")).unwrap().parse::<Document>().unwrap();
+        assert_eq!(doc.get("openai_base_url").and_then(|item| item.as_str()), expected);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

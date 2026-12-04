@@ -82,6 +82,7 @@ fn import_from_local_at_inner(codex_home: &Path) -> Result<CodexAccount, String>
             None,
             None,
             None,
+            None,
         );
     }
 
@@ -125,6 +126,7 @@ fn import_from_local_at_inner(codex_home: &Path) -> Result<CodexAccount, String>
             false,
             false,
             std::collections::HashMap::new(),
+            None,
             None,
             None,
             None,
@@ -187,6 +189,7 @@ fn import_account_struct(account: CodexAccount) -> Result<CodexAccount, String> 
             account.account_name.clone(),
             Some(account.api_model_context_windows.clone()),
             account.api_auth_scheme.clone(),
+            Some(account.api_sync_model_catalog_to_api_service),
         )?;
         let mut changed = false;
         if !account.api_image_generation_account_ids.is_empty()
@@ -200,10 +203,6 @@ fn import_account_struct(account: CodexAccount) -> Result<CodexAccount, String> 
         }
         if let Some(tags) = account.tags {
             api_acc.tags = Some(tags);
-            changed = true;
-        }
-        if api_acc.api_sync_model_catalog_to_api_service != account.api_sync_model_catalog_to_api_service {
-            api_acc.api_sync_model_catalog_to_api_service = account.api_sync_model_catalog_to_api_service;
             changed = true;
         }
         if let Some(note) = account.account_note {
@@ -1598,6 +1597,7 @@ async fn import_account_core_from_json_value(
                 None,
                 None,
                 None,
+                None,
             )?;
             apply_api_key_import_metadata(&mut account, &value);
             save_account(&account)?;
@@ -1715,6 +1715,7 @@ pub async fn import_from_json(json_content: &str) -> Result<Vec<CodexAccount>, S
                 None,
                 None,
                 None,
+                None,
             )?;
             if let Some(value) = raw_value.as_ref() {
                 apply_api_key_import_metadata(&mut account, value);
@@ -1752,6 +1753,7 @@ pub async fn import_from_json(json_content: &str) -> Result<Vec<CodexAccount>, S
                 false,
                 false,
                 std::collections::HashMap::new(),
+                None,
                 None,
                 None,
                 None,

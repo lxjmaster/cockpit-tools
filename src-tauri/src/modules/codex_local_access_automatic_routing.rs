@@ -765,7 +765,7 @@ fn automatic_api_service_profile_extra_models(
                             items.iter().any(|item| item.as_str() == Some("image"))
                         }))
                         .unwrap_or(account.api_supports_vision);
-                    models.push((exposed, vision));
+                    models.push((model.clone(), vision));
                 }
             }
         }

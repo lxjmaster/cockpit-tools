@@ -216,6 +216,7 @@ pub fn upsert_api_key_account(
     account_name: Option<String>,
     api_model_context_windows: Option<HashMap<String, i64>>,
     api_auth_scheme: Option<String>,
+    api_sync_model_catalog_to_api_service: Option<bool>,
 ) -> Result<CodexAccount, String> {
     let (api_key, api_base_url) = validate_api_key_credentials(&api_key, api_base_url.as_deref())?;
     let provider_config = resolve_api_provider_config(
@@ -225,6 +226,7 @@ pub fn upsert_api_key_account(
         api_provider_name.as_deref(),
     )?;
     let account_id = build_api_key_account_id(&api_key);
+    let _local_run_guard = crate::modules::codex_local_account_lease::mutation_lease(&account_id)?;
     let account_name = normalize_optional_value(account_name);
     // Initialize legacy storage before taking the lock. Re-read the saved
     // index under the lock so a parallel Key import cannot lose its row.
@@ -283,6 +285,9 @@ pub fn upsert_api_key_account(
         acc
     };
 
+    if let Some(enabled) = api_sync_model_catalog_to_api_service {
+        account.api_sync_model_catalog_to_api_service = enabled;
+    }
     account.auth_mode = CodexAuthMode::Apikey;
     let _ = enforce_deepseek_responses_account(&mut account);
     let _ = upgrade_opencode_go_model_catalog(&mut account);
@@ -541,6 +546,7 @@ fn upsert_account_with_hints_and_reauth_target(
             )
         })
         .unwrap_or_else(|| generated_id.clone());
+    let _local_run_guard = crate::modules::codex_local_account_lease::mutation_lease(&existing_id)?;
 
     let mut account = if let Some(mut acc) = load_account(&existing_id) {
         // 更新现有账号
@@ -719,6 +725,9 @@ pub fn remove_accounts(account_ids: &[String]) -> Result<(), String> {
     if remove_ids.is_empty() {
         return Ok(());
     }
+    let _local_run_guards = remove_ids.iter()
+        .map(|id| crate::modules::codex_local_account_lease::mutation_lease(id))
+        .collect::<Result<Vec<_>, _>>()?;
 
     let _guard = CODEX_ACCOUNT_MUTATION_LOCK
         .lock()

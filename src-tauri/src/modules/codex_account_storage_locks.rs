@@ -363,9 +363,26 @@ impl Drop for CodexTokenRefreshFileLock {
 pub(crate) struct CodexProfileMutationLease {
     path: PathBuf,
 }
+impl CodexProfileMutationLease {
+    pub(crate) fn bind_local_run(&self, directory: &Path) -> Result<(), String> {
+        crate::modules::atomic_write::write_string_atomic(&self.path.join("local-run.json"),
+            &serde_json::json!({"directory":directory}).to_string())
+    }
+}
+
+fn profile_local_run_alive(path: &Path) -> bool {
+    fs::read(path.join("local-run.json")).ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|value| value["directory"].as_str().map(PathBuf::from))
+        .is_some_and(|directory| crate::modules::codex_local_tasks::owned_supervisor_alive(&directory))
+}
 
 impl Drop for CodexProfileMutationLease {
     fn drop(&mut self) {
+        if profile_local_run_alive(&self.path) {
+            let _ = fs::write(self.path.join("released-to-run"), b"");
+            return;
+        }
         if let Err(err) = fs::remove_dir_all(&self.path) {
             if err.kind() != std::io::ErrorKind::NotFound {
                 logger::log_warn(&format!(
@@ -407,7 +424,8 @@ fn codex_token_refresh_file_lock_path(account_id: &str) -> PathBuf {
 }
 
 fn codex_profile_mutation_lock_path(profile_dir: &Path) -> PathBuf {
-    let normalized = profile_dir
+    let resolved = profile_dir.canonicalize().unwrap_or_else(|_| profile_dir.to_path_buf());
+    let normalized = resolved
         .to_string_lossy()
         .replace('\\', "/")
         .trim_end_matches('/')
@@ -550,6 +568,8 @@ fn codex_profile_mutation_lock_owner_pid(path: &Path) -> Option<u32> {
 }
 
 fn codex_profile_mutation_lock_is_stale(path: &Path) -> bool {
+    if profile_local_run_alive(path) { return false; }
+    if path.join("released-to-run").exists() { return true; }
     match codex_profile_mutation_lock_owner_pid(path) {
         Some(pid) => !crate::modules::process::is_pid_running(pid),
         None => codex_token_refresh_file_lock_is_stale(path),
@@ -591,6 +611,7 @@ async fn acquire_codex_token_refresh_file_lock_with_timeout(
     reason: &str,
     timeout: Duration,
 ) -> Result<CodexTokenRefreshFileLock, String> {
+    crate::modules::codex_local_account_lease::check_refresh_owner(account_id, reason)?;
     let path = codex_token_refresh_file_lock_path(account_id);
     let parent = path
         .parent()
@@ -600,6 +621,7 @@ async fn acquire_codex_token_refresh_file_lock_with_timeout(
 
     let started = Instant::now();
     loop {
+        crate::modules::codex_local_account_lease::check_refresh_owner(account_id, reason)?;
         match fs::create_dir(&path) {
             Ok(()) => {
                 let owner_path = path.join("owner");

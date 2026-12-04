@@ -20,12 +20,50 @@ export type CodexWakeupScheduleKind = 'daily' | 'weekly' | 'interval' | 'quota_r
 export type CodexWakeupQuotaResetWindow = 'either' | 'primary_window' | 'secondary_window';
 export type CodexWakeupReasoningEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
 export type WakeupTaskExecutionMode = 'auto' | 'confirm';
+export type WakeupExecutionBackend = 'api_direct' | 'codex_exec';
+export type CodexLocalModelSource =
+  | { kind: 'local_config' }
+  | { kind: 'account' }
+  | { kind: 'api_service_pool'; api_key_id?: string };
 export type WakeupTaskHistoryStatus =
   | 'success'
   | 'failed'
   | 'skipped_timeout'
   | 'skipped_app_closed'
   | 'skipped_manual';
+
+export interface CodexLocalTaskConfig {
+  working_directory: string;
+  config_source_home?: string;
+  profile_name?: string;
+  sandbox_mode: 'read-only' | 'workspace-write' | 'danger-full-access';
+  network_access: boolean;
+  network_policy?: 'inherit' | 'on' | 'off';
+  model_source?: CodexLocalModelSource;
+  additional_writable_directories: string[];
+  required_dependencies: {
+    commands: string[];
+    skills: string[];
+    mcp_servers: string[];
+  };
+  timeout_seconds: number;
+  workflow?: string;
+  tool_write_authorizations?: string[];
+}
+
+export interface CodexLocalTaskResult {
+  execution_status: string;
+  business_status: string;
+  evidence_level: string;
+  tool_count: number;
+  blocked_reason?: string;
+}
+
+export interface CodexLocalTaskReadiness {
+  ready: boolean;
+  checks: { name: string; ready: boolean; message?: string }[];
+  warnings: string[];
+}
 
 export interface CodexWakeupSchedule {
   kind: CodexWakeupScheduleKind;
@@ -51,6 +89,9 @@ export interface CodexWakeupTask {
   schedule: CodexWakeupSchedule;
   execution_mode?: WakeupTaskExecutionMode;
   confirm_timeout_minutes?: number;
+  execution_backend?: WakeupExecutionBackend;
+  local_execution?: CodexLocalTaskConfig;
+  local_result?: CodexLocalTaskResult;
   created_at: number;
   updated_at: number;
   last_run_at?: number;
@@ -108,6 +149,7 @@ export interface CodexWakeupHistoryItem {
   cli_path?: string;
   quota_before?: CodexQuotaSnapshot;
   quota_after?: CodexQuotaSnapshot;
+  local_result?: CodexLocalTaskResult;
 }
 
 export interface CodexWakeupBatchResult {

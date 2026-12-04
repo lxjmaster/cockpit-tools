@@ -167,6 +167,65 @@ async fn explicit_routing_sync_repairs_owned_oauth_default_without_claiming_othe
 }
 
 #[tokio::test]
+async fn api_key_takeover_keeps_legacy_openai_threads_on_the_gateway() {
+    let profile = make_temp_dir("takeover-legacy-openai-route");
+    let mut collection = realtime_mixed_test_collection();
+    collection.enabled = true;
+    collection.api_keys[0].model_routing = None;
+    let original = "model_provider = 'openai'\nopenai_base_url = 'https://previous.example/v1'\n";
+    fs::write(profile.join("config.toml"), original).unwrap();
+    write_local_access_profile_takeover(&profile, &collection, None, true).await.unwrap();
+    let read = || fs::read_to_string(profile.join("config.toml")).unwrap().parse::<Document>().unwrap();
+    let doc = read();
+    assert_eq!(doc["model_provider"].as_str(), Some("codex_local_access"));
+    assert_eq!(doc.get("openai_base_url").and_then(|v| v.as_str()),
+        Some(super::build_collection_base_url(&collection).as_str()));
+    collection.port += 1;
+    super::maintain_local_access_profile(&profile, &collection).unwrap();
+    let current = read().to_string();
+    assert_eq!(read()["openai_base_url"].as_str(),
+        Some(super::build_collection_base_url(&collection).as_str()));
+    let restored = super::restore_config_toml_from_takeover_backup(Some(&current), Some(original)).unwrap().unwrap();
+    let restored = restored.parse::<Document>().unwrap();
+    assert_eq!(restored["openai_base_url"].as_str(), Some("https://previous.example/v1"));
+    let clean = super::remove_codex_local_access_config(&current).unwrap().parse::<Document>().unwrap();
+    assert!(clean.get("openai_base_url").is_none());
+    let self_backup = super::restore_config_toml_from_takeover_backup(Some(&current), Some(&current)).unwrap().unwrap();
+    assert!(self_backup.parse::<Document>().unwrap().get("openai_base_url").is_none());
+    // Upgrade an existing owned profile created before the compatibility alias.
+    let mut legacy = read();
+    legacy.remove("openai_base_url");
+    fs::write(profile.join("config.toml"), legacy.to_string()).unwrap();
+    assert!(super::local_access_profile_takeover_needs_sync(&profile, &collection));
+    super::maintain_local_access_profile(&profile, &collection).unwrap();
+    assert_eq!(read()["openai_base_url"].as_str(),
+        Some(super::build_collection_base_url(&collection).as_str()));
+    // Passive maintenance and detachment must preserve an explicit user override.
+    let mut edited = read();
+    edited["openai_base_url"] = value("https://user.example/v1");
+    fs::write(profile.join("config.toml"), edited.to_string()).unwrap();
+    collection.port += 1;
+    super::maintain_local_access_profile(&profile, &collection).unwrap();
+    assert_eq!(read()["openai_base_url"].as_str(), Some("https://user.example/v1"));
+    let restored = super::restore_config_toml_from_takeover_backup(Some(&read().to_string()), Some(original)).unwrap().unwrap();
+    assert_eq!(restored.parse::<Document>().unwrap()["openai_base_url"].as_str(), Some("https://user.example/v1"));
+    fs::remove_dir_all(profile).unwrap();
+}
+
+#[test]
+fn legacy_openai_alias_excludes_oauth_and_preserves_invalid_user_values() {
+    for auth in [false, true] {
+        let config = format!("model_provider = 'codex_local_access'\n[model_providers.codex_local_access]\nbase_url = 'http://localhost:14998/v1'\nrequires_openai_auth = {auth}\n");
+        let mut doc = config.parse::<Document>().unwrap();
+        assert_eq!(super::sync_legacy_openai_gateway_url(&mut doc, None), !auth);
+        assert_eq!(doc.get("openai_base_url").is_some(), !auth);
+        doc["openai_base_url"] = value(42);
+        assert!(!super::sync_legacy_openai_gateway_url(&mut doc, None));
+        assert_eq!(doc["openai_base_url"].as_integer(), Some(42));
+    }
+}
+
+#[tokio::test]
 async fn passive_takeover_realtime_fills_missing_sideband_for_pool_and_mixed_keys() {
     for mixed in [false, true] {
         let profile = make_temp_dir("passive-takeover-realtime-missing");

@@ -1,9 +1,23 @@
 use std::io::{Error, ErrorKind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
 
 static SHUTDOWN_STARTED: AtomicBool = AtomicBool::new(false);
 static PROCESS_SPAWN_LOCK: Mutex<()> = Mutex::new(());
+
+pub(crate) const API_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(20);
+
+pub(crate) fn exit_watchdog_timeout(local_tasks_active: bool) -> Duration {
+    // Cleanup is sequential: settle local credentials/processes first, then
+    // stop the API service. Leave time for the normal exit event afterward.
+    let local = if local_tasks_active {
+        crate::modules::codex_local_tasks::shutdown_timeout()
+    } else {
+        Duration::ZERO
+    };
+    local + API_SHUTDOWN_TIMEOUT + Duration::from_secs(1)
+}
 
 pub struct ProcessSpawnGuard {
     _guard: MutexGuard<'static, ()>,
@@ -194,6 +208,21 @@ fn run_windows_shutdown_message_loop(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn exit_watchdog_allows_credential_commit_and_following_api_cleanup() {
+        let required = crate::modules::codex_oauth::TOKEN_REFRESH_TIMEOUT
+            + std::time::Duration::from_secs(12)
+            + super::API_SHUTDOWN_TIMEOUT;
+        assert!(
+            super::exit_watchdog_timeout(true) > required,
+            "the outer watchdog must outlive sequential local-task and API cleanup"
+        );
+        assert!(
+            super::exit_watchdog_timeout(false) >= super::API_SHUTDOWN_TIMEOUT,
+            "API-only shutdown keeps its existing cleanup allowance"
+        );
+    }
+
     #[test]
     fn process_spawn_policy_rejects_shutdown_state() {
         assert!(super::process_spawn_allowed(false));

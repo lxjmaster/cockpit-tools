@@ -3896,9 +3896,17 @@ fn write_api_key_bearer_provider_override_to_config_toml(
             .map_err(|e| format!("解析 config.toml 失败: {}", e))?
     };
 
-    // A custom compatibility provider owns its endpoint. Drop any URL left by the previously
-    // active built-in OpenAI relay so two accounts' routing state cannot coexist.
-    let _ = doc.remove(CODEX_CONFIG_OPENAI_BASE_URL_KEY);
+    let is_local_access_loopback = provider_config.provider_id.as_deref()
+        == Some(CODEX_RUNTIME_MODEL_PROVIDER_ID)
+        && is_loopback_http_base_url(Some(base_url));
+    // Older threads can retain `openai`. Keep its API-key endpoint aligned with
+    // the local gateway, including subsequent model-catalog/provider refreshes.
+    // OAuth-bound and unrelated providers must not inherit this local route.
+    if is_local_access_loopback && !require_openai_auth {
+        doc[CODEX_CONFIG_OPENAI_BASE_URL_KEY] = value(base_url);
+    } else {
+        let _ = doc.remove(CODEX_CONFIG_OPENAI_BASE_URL_KEY);
+    }
     doc[CODEX_CONFIG_MODEL_PROVIDER_KEY] = value(CODEX_RUNTIME_MODEL_PROVIDER_ID);
     if doc.get(CODEX_CONFIG_MODEL_PROVIDERS_KEY).is_none() {
         doc[CODEX_CONFIG_MODEL_PROVIDERS_KEY] = toml_edit::table();
@@ -3924,9 +3932,6 @@ fn write_api_key_bearer_provider_override_to_config_toml(
     provider_table["requires_openai_auth"] = value(require_openai_auth);
     provider_table[CODEX_CONFIG_EXPERIMENTAL_BEARER_TOKEN_KEY] = value(bearer_token);
     provider_table["supports_websockets"] = value(supports_websockets);
-    let is_local_access_loopback = provider_config.provider_id.as_deref()
-        == Some(CODEX_RUNTIME_MODEL_PROVIDER_ID)
-        && is_loopback_http_base_url(Some(base_url));
     if is_local_access_loopback {
         // The local gateway routes the hosted web search per model: official
         // upstreams keep the native `web_search` tool (the managed catalog

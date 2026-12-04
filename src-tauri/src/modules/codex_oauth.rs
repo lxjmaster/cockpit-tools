@@ -32,7 +32,7 @@ const OFFICIAL_HOSTED_AUTH_ENDPOINT: &str = "https://chatgpt.com/codex/desktop-a
 const OFFICIAL_CLIENT_IDENTITY_FILE: &str = "codex-official-client-identity.txt";
 const TOKEN_REFRESH_SKEW_SECONDS: i64 = 300;
 pub const ID_TOKEN_REFRESH_LEAD_SECONDS: i64 = 10 * 60;
-const TOKEN_REFRESH_TIMEOUT: Duration = Duration::from_secs(25);
+pub(crate) const TOKEN_REFRESH_TIMEOUT: Duration = Duration::from_secs(25);
 const DEVICE_USER_CODE_ENDPOINT: &str = "https://auth.openai.com/api/accounts/deviceauth/usercode";
 const DEVICE_TOKEN_ENDPOINT: &str = "https://auth.openai.com/api/accounts/deviceauth/token";
 const DEVICE_VERIFICATION_URL: &str = "https://auth.openai.com/codex/device";
@@ -288,8 +288,10 @@ async fn resolve_reauth_egress_proxy(account_id: &str) -> Result<Option<String>,
         return Ok(None);
     }
     let account = crate::modules::codex_proxy_runtime::load(account_id).await?;
-    Ok(crate::modules::codex_account_proxy::configured_url(&account)?
-        .map(|value| value.into_owned()))
+    Ok(
+        crate::modules::codex_account_proxy::configured_url(&account)?
+            .map(|value| value.into_owned()),
+    )
 }
 
 /// 出口外观复用账号响应的脱敏摘要；资源绑定快照含凭据且可能很大，绝不回传前端。
@@ -595,15 +597,34 @@ async fn poll_device_token(
             Ok(response) => {
                 let status = response.status();
                 let started = crate::modules::codex_device_restrictions::now();
-                let body = crate::modules::codex_device_restrictions::bounded_error_body(response).await.unwrap_or_default();
+                let body = crate::modules::codex_device_restrictions::bounded_error_body(response)
+                    .await
+                    .unwrap_or_default();
                 if crate::modules::codex_device_restrictions::explicit_message(&body) {
-                    crate::modules::codex_device_restrictions::observe(format!("login:{login_id}"),
-                        crate::modules::codex_device_restrictions::OAUTH, "device_authorization", None, started, true).await;
-                    emit_device_auth_error(&app_handle, &login_id, crate::modules::codex_device_restrictions::paused_message());
+                    crate::modules::codex_device_restrictions::observe(
+                        format!("login:{login_id}"),
+                        crate::modules::codex_device_restrictions::OAUTH,
+                        "device_authorization",
+                        None,
+                        started,
+                        true,
+                    )
+                    .await;
+                    emit_device_auth_error(
+                        &app_handle,
+                        &login_id,
+                        crate::modules::codex_device_restrictions::paused_message(),
+                    );
                     return;
                 }
-                if status != reqwest::StatusCode::FORBIDDEN && status != reqwest::StatusCode::NOT_FOUND {
-                    emit_device_auth_error(&app_handle, &login_id, format!("Codex 设备授权轮询失败: status={}", status));
+                if status != reqwest::StatusCode::FORBIDDEN
+                    && status != reqwest::StatusCode::NOT_FOUND
+                {
+                    emit_device_auth_error(
+                        &app_handle,
+                        &login_id,
+                        format!("Codex 设备授权轮询失败: status={}", status),
+                    );
                     return;
                 }
             }
@@ -1677,13 +1698,29 @@ async fn start_callback_server(
                     continue;
                 }
 
-                if params.get("error_description").is_some_and(|text|
-                    crate::modules::codex_device_restrictions::explicit_message(text)) {
-                    crate::modules::codex_device_restrictions::observe(format!("login:{expected_login_id}"),
-                        crate::modules::codex_device_restrictions::OAUTH, "oauth_callback", None,
-                        crate::modules::codex_device_restrictions::now(), true).await;
-                    emit_device_auth_error(&app_handle, &expected_login_id, crate::modules::codex_device_restrictions::paused_message());
-                    let _ = request.respond(Response::from_string(crate::modules::codex_device_restrictions::paused_message()).with_status_code(403));
+                if params.get("error_description").is_some_and(|text| {
+                    crate::modules::codex_device_restrictions::explicit_message(text)
+                }) {
+                    crate::modules::codex_device_restrictions::observe(
+                        format!("login:{expected_login_id}"),
+                        crate::modules::codex_device_restrictions::OAUTH,
+                        "oauth_callback",
+                        None,
+                        crate::modules::codex_device_restrictions::now(),
+                        true,
+                    )
+                    .await;
+                    emit_device_auth_error(
+                        &app_handle,
+                        &expected_login_id,
+                        crate::modules::codex_device_restrictions::paused_message(),
+                    );
+                    let _ = request.respond(
+                        Response::from_string(
+                            crate::modules::codex_device_restrictions::paused_message(),
+                        )
+                        .with_status_code(403),
+                    );
                     break;
                 }
 
@@ -1874,8 +1911,15 @@ async fn exchange_code_for_token_internal(
 
     if !status.is_success() {
         if crate::modules::codex_device_restrictions::explicit_message(&body) {
-            crate::modules::codex_device_restrictions::observe(format!("login:{login_id}"),
-                crate::modules::codex_device_restrictions::OAUTH, "oauth_exchange", None, observation_started, true).await;
+            crate::modules::codex_device_restrictions::observe(
+                format!("login:{login_id}"),
+                crate::modules::codex_device_restrictions::OAUTH,
+                "oauth_exchange",
+                None,
+                observation_started,
+                true,
+            )
+            .await;
             return Err(crate::modules::codex_device_restrictions::paused_message());
         }
         let response_summary = serde_json::from_str::<serde_json::Value>(&body)
@@ -1933,8 +1977,15 @@ async fn exchange_code_for_token_internal(
         .map(|s| s.to_string());
 
     if !access_token.trim().is_empty() && !id_token.trim().is_empty() {
-        crate::modules::codex_device_restrictions::observe(format!("login:{login_id}"),
-            crate::modules::codex_device_restrictions::OAUTH, "oauth_exchange", None, observation_started, false).await;
+        crate::modules::codex_device_restrictions::observe(
+            format!("login:{login_id}"),
+            crate::modules::codex_device_restrictions::OAUTH,
+            "oauth_exchange",
+            None,
+            observation_started,
+            false,
+        )
+        .await;
     }
     Ok(CodexTokens {
         id_token,
@@ -1963,9 +2014,7 @@ pub async fn complete_oauth_login(login_id: &str) -> Result<CodexOAuthCompletion
     ));
     let (code, code_verifier, port, exchange_redirect_uri, proxy_required) = {
         let oauth_state = OAUTH_STATE.lock().unwrap();
-        let state = oauth_state
-            .as_ref()
-            .ok_or(OAUTH_SESSION_MISSING)?;
+        let state = oauth_state.as_ref().ok_or(OAUTH_SESSION_MISSING)?;
         if state.expires_at <= now_timestamp() {
             return Err("OAuth 登录已超时，请重新发起授权".to_string());
         }
@@ -2315,7 +2364,14 @@ pub async fn refresh_access_token_with_account_proxy(
     if !status.is_success() {
         if restrictions::explicit_message(&body) {
             if let Some(account) = account {
-                restrictions::observe_account(account, restrictions::TOKEN, "token_response", observation_started, true).await;
+                restrictions::observe_account(
+                    account,
+                    restrictions::TOKEN,
+                    "token_response",
+                    observation_started,
+                    true,
+                )
+                .await;
             }
             return Err(restrictions::paused_message());
         }
@@ -2377,7 +2433,14 @@ pub async fn refresh_access_token_with_account_proxy(
     );
 
     if let Some(account) = account {
-        restrictions::observe_account(account, restrictions::TOKEN, "token_response", observation_started, false).await;
+        restrictions::observe_account(
+            account,
+            restrictions::TOKEN,
+            "token_response",
+            observation_started,
+            false,
+        )
+        .await;
     }
     Ok(refreshed_tokens)
 }
@@ -2525,10 +2588,16 @@ mod tests {
             .expect("direct proxy");
         assert_eq!(prepared.raw_url, "http://127.0.0.1:18080/");
         for requested in ["http://127.0.0.1:18080", "http://127.0.0.1:18080/"] {
-            assert!(super::oauth_proxy_matches_request(Some(requested), &prepared.raw_url));
+            assert!(super::oauth_proxy_matches_request(
+                Some(requested),
+                &prepared.raw_url
+            ));
         }
         for requested in [None, Some("http://127.0.0.1:18081"), Some("invalid")] {
-            assert!(!super::oauth_proxy_matches_request(requested, &prepared.raw_url));
+            assert!(!super::oauth_proxy_matches_request(
+                requested,
+                &prepared.raw_url
+            ));
         }
     }
 
@@ -2561,7 +2630,10 @@ mod tests {
         assert!(has_effective_proxy(&unbound, true));
         // 两者都没有：保持原有默认授权路径，不借用其他账号的代理。
         assert!(!has_effective_proxy(&unbound, false));
-        assert_eq!(crate::modules::codex_account_proxy::resolve_effective(&unbound, None), None);
+        assert_eq!(
+            crate::modules::codex_account_proxy::resolve_effective(&unbound, None),
+            None
+        );
     }
 
     /// 没有账号 ID（首次添加）或 ID 为空时不解析任何账号代理。
@@ -2589,19 +2661,21 @@ mod tests {
     fn oauth_proxy_use_keeps_resource_snapshots_backend_side() {
         let catalog = crate::modules::codex_proxy_subscription_parser::ParsedCatalog {
             native: None,
-            nodes: vec![crate::modules::codex_proxy_subscription_parser::ParsedNode {
-                id: "node-1".into(),
-                name: "Alpha".into(),
-                protocol: "HTTP".into(),
-                outbound: Some(serde_json::json!({
-                    "type": "http",
-                    "server": "proxy.example",
-                    "server_port": 8080,
-                    "username": "user",
-                    "password": "TOP_SECRET",
-                })),
-                error: None,
-            }],
+            nodes: vec![
+                crate::modules::codex_proxy_subscription_parser::ParsedNode {
+                    id: "node-1".into(),
+                    name: "Alpha".into(),
+                    protocol: "HTTP".into(),
+                    outbound: Some(serde_json::json!({
+                        "type": "http",
+                        "server": "proxy.example",
+                        "server_port": 8080,
+                        "username": "user",
+                        "password": "TOP_SECRET",
+                    })),
+                    error: None,
+                },
+            ],
             groups: Vec::new(),
         };
         let snapshot = crate::modules::codex_proxy_catalog_binding::encode(
@@ -2869,7 +2943,10 @@ mod tests {
     async fn refresh_rejects_empty_credentials_before_network_io() {
         for token in ["", " \t\n"] {
             let error = super::refresh_access_token(token).await.unwrap_err();
-            assert!(error.contains("缺少 refresh_token") && error.contains("请重新登录"), "{error}");
+            assert!(
+                error.contains("缺少 refresh_token") && error.contains("请重新登录"),
+                "{error}"
+            );
         }
     }
 

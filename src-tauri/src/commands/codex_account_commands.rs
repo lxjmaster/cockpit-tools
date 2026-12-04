@@ -2637,7 +2637,7 @@ pub async fn add_codex_account_with_token(
 
 /// 通过 API Key 添加账号
 #[tauri::command]
-pub fn add_codex_account_with_api_key(
+pub async fn add_codex_account_with_api_key(
     api_key: String,
     api_base_url: Option<String>,
     api_provider_mode: Option<CodexApiProviderMode>,
@@ -2645,6 +2645,7 @@ pub fn add_codex_account_with_api_key(
     api_provider_name: Option<String>,
     api_model_catalog: Option<Vec<String>>,
     api_sync_model_catalog_to_codex: Option<bool>,
+    api_sync_model_catalog_to_api_service: Option<bool>,
     api_wire_api: Option<String>,
     api_supports_websockets: Option<bool>,
     api_supports_vision: Option<bool>,
@@ -2669,8 +2670,13 @@ pub fn add_codex_account_with_api_key(
         api_vision_routing_model,
         account_name,
         api_model_context_windows,
-        api_auth_scheme.clone(),
+        api_auth_scheme,
+        api_sync_model_catalog_to_api_service,
     )?;
+    if codex_local_access::collection_contains_account(&account.id) {
+        codex_local_access::refresh_api_service_models().await
+            .map_err(|error| format!("账号配置已保存，但 API 服务刷新失败: {}", error))?;
+    }
     codex_account::load_account(&account.id).ok_or_else(|| "账号保存后无法读取".to_string())
 }
 
@@ -3075,7 +3081,15 @@ pub fn close_codex_oauth_port() -> Result<u32, String> {
 
 #[tauri::command]
 pub fn codex_wakeup_get_cli_status() -> Result<codex_wakeup::CodexCliStatus, String> {
-    Ok(codex_wakeup::wakeup_runtime_status())
+    Ok(codex_wakeup::get_cli_status())
+}
+
+#[tauri::command]
+pub async fn codex_wakeup_local_readiness(
+    config: crate::modules::codex_local_tasks::LocalTaskConfig,
+) -> Result<crate::modules::codex_local_tasks::LocalTaskReadiness, String> {
+    tokio::task::spawn_blocking(move || crate::modules::codex_local_tasks::readiness(&config))
+        .await.map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -3199,6 +3213,14 @@ pub async fn codex_wakeup_run_task(
     run_id: Option<String>,
 ) -> Result<codex_wakeup::CodexWakeupBatchResult, String> {
     codex_wakeup_scheduler::run_task_now(Some(&app), &task_id, "manual_task", run_id).await
+}
+
+#[tauri::command]
+pub async fn codex_wakeup_reconcile_local_run(
+    run_id: String,
+    effects_reviewed: Option<bool>,
+) -> Result<crate::modules::codex_local_tasks::LocalRunReconciliation, String> {
+    crate::modules::codex_local_tasks::reconcile_run(run_id, effects_reviewed.unwrap_or(false)).await
 }
 
 #[tauri::command]

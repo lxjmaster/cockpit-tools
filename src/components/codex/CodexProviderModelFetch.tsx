@@ -4,18 +4,23 @@ import { RefreshCw } from "lucide-react";
 import { listModelProviderModels } from "../../services/modelProviderUsageService";
 import { ModalErrorMessage } from "../ModalErrorMessage";
 
-export function CodexProviderModelFetch({ baseUrl, apiKey, wireApi, authScheme, disabled, onModels }: {
+export function CodexProviderModelFetch({ baseUrl, apiKey, wireApi, authScheme, disabled, scope, onLoadingChange, onModels }: {
   baseUrl: string; apiKey: string; wireApi?: string; authScheme?: "x-api-key" | "bearer";
-  disabled?: boolean; onModels: (models: string[]) => void;
+  disabled?: boolean; scope?: string; onLoadingChange?: (loading: boolean) => void; onModels: (models: string[]) => void;
 }) {
   const { t } = useTranslation();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const signature = JSON.stringify([baseUrl, apiKey, wireApi, authScheme, disabled]);
+  const signature = JSON.stringify([baseUrl, apiKey, wireApi, authScheme, disabled, scope]);
   const current = useRef({ signature, request: 0, mounted: true });
-  current.current.signature = signature;
+  if (current.current.signature !== signature) {
+    current.current.signature = signature;
+    current.current.request += 1;
+  }
   useEffect(() => { setLoading(false); setError(null); }, [signature]);
   useEffect(() => { current.current.mounted = true; return () => { current.current.mounted = false; }; }, []);
+  useEffect(() => { onLoadingChange?.(loading); }, [loading, onLoadingChange]);
+  useEffect(() => () => onLoadingChange?.(false), [onLoadingChange]);
   const fetchModels = async () => {
     const request = ++current.current.request;
     const isCurrent = () => current.current.mounted && current.current.signature === signature && current.current.request === request;

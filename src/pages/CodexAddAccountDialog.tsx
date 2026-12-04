@@ -1,3 +1,5 @@
+import { CodexProviderModelCatalog } from "../components/codex/CodexProviderModelCatalog";
+import { CodexProviderModelSyncToggle } from "../components/codex/CodexProviderModelSyncToggle";
 import { OpenAIUsageKeyField } from "../components/codex/OpenAIUsageSettingsDialog";
 import { isOpenAIOfficialUsageUrl, OPENAI_OFFICIAL_USAGE_BASE_URL } from "../utils/openaiOfficialUsage";
 import { createPortal } from "react-dom";
@@ -31,6 +33,7 @@ export function CodexAddAccountDialog(props: CodexAccountsViewProps) {
     apiModelCatalogInput,
     apiModelCatalogSyncAvailable,
     apiProviderPresetId,
+    apiSyncModelCatalogToApiService,
     apiSyncModelCatalogToCodex,
     closeCodexAddModal,
     CODEX_TOKEN_BATCH_EXAMPLE,
@@ -48,7 +51,8 @@ export function CodexAddAccountDialog(props: CodexAccountsViewProps) {
     handleCopyDeviceCode,
     handleCopyOauthUrl,
     handleCopyReauthEmail,
-    handleFetchApiModelCatalog,
+    apiModelFetchWireApi,
+    apiModelFetchAuthScheme,
     handleCloseLocalImportInstancePicker,
     handleImportFromFiles,
     handleImportFromLocal,
@@ -120,8 +124,10 @@ export function CodexAddAccountDialog(props: CodexAccountsViewProps) {
     selectedManagedProvider,
     selectedSponsorApiProviderTemplate,
     setApiKeyInputVisible,
+    setApiModelCatalogFetching,
     setApiModelCatalogError,
     setApiModelCatalogInput,
+    setApiSyncModelCatalogToApiService,
     setApiSyncModelCatalogToCodex,
     setNewManagedProviderNameInput,
     setOauthCallbackInput,
@@ -1311,118 +1317,55 @@ export function CodexAddAccountDialog(props: CodexAccountsViewProps) {
                           <OpenAIUsageKeyField value={usageApiKeyDraft} onChange={setUsageApiKeyDraft} disabled={addStatus === 'loading'} t={t} />
                         </details>}
                         {apiProviderPresetId !== OPENAI_OFFICIAL_PRESET_ID && (
-                          <>
-                            <div className="api-model-catalog-panel">
-                              <div className="api-model-catalog-header">
-                                <label htmlFor="codex-api-model-catalog-add">
-                                  {t(
-                                    "codex.api.modelCatalog.label",
-                                    "模型列表",
-                                  )}
-                                </label>
-                                <span className="api-model-catalog-count">
-                                  {t("codex.api.modelCatalog.count", {
-                                    defaultValue: "{{count}} 个模型",
-                                    count: apiModelCatalogDraft.length,
-                                  })}
-                                </span>
-                              </div>
-                              <textarea
-                                id="codex-api-model-catalog-add"
-                                className="form-input api-model-catalog-input"
-                                rows={6}
-                                value={apiModelCatalogInput}
-                                onChange={(event) => {
-                                  setApiModelCatalogInput(event.target.value);
-                                  setApiModelCatalogError(null);
-                                }}
-                                placeholder={t(
-                                  "codex.api.modelCatalog.placeholder",
-                                  "每行填写一个模型 ID，也可以使用逗号分隔。",
-                                )}
-                                disabled={addStatus === "loading"}
-                                aria-describedby="codex-api-model-catalog-add-hint"
-                              />
-                              <div className="api-model-catalog-toolbar">
-                                <p
-                                  id="codex-api-model-catalog-add-hint"
-                                  className="api-model-catalog-hint"
-                                >
-                                  {t(
-                                    "codex.api.modelCatalog.editHint",
-                                    "上游结果仅填入当前草稿，可在保存前删除、补充或调整模型。",
-                                  )}
-                                </p>
-                                <button
-                                  type="button"
-                                  className="btn btn-secondary api-model-catalog-fetch"
-                                  onClick={() =>
-                                    void handleFetchApiModelCatalog()
-                                  }
-                                  disabled={
-                                    apiModelCatalogFetching ||
-                                    addStatus === "loading" ||
-                                    !hasApiKeyInput
-                                  }
-                                >
-                                  <RefreshCw
-                                    size={14}
-                                    className={
-                                      apiModelCatalogFetching
-                                        ? "loading-spinner"
-                                        : undefined
-                                    }
-                                  />
-                                  {apiModelCatalogFetching
-                                    ? t(
-                                        "codex.api.modelCatalog.fetching",
-                                        "获取中...",
-                                      )
-                                    : t(
-                                        "codex.api.modelCatalog.fetch",
-                                        "从上游获取",
-                                      )}
-                                </button>
-                              </div>
-                              {apiModelCatalogError && (
-                                <div className="add-status error api-model-catalog-error">
-                                  <CircleAlert size={16} />
-                                  <span>{apiModelCatalogError}</span>
-                                </div>
-                              )}
-                            </div>
-                            {apiModelCatalogSyncAvailable && (
-                              <label className="codex-import-api-service-toggle api-model-catalog-sync-toggle">
-                                <span className="codex-import-api-service-toggle-copy">
-                                  <strong>
-                                    {t(
-                                      "codex.api.modelCatalog.syncToggle",
-                                      "同步供应商模型到 Codex",
-                                    )}
-                                  </strong>
-                                  <small>
-                                    {t(
-                                      "codex.api.modelCatalog.syncDescription",
-                                      "在 Cockpit 中用此账号启动 Codex 时应用此模型列表。已有自定义目录时优先使用该目录。",
-                                    )}
-                                  </small>
-                                </span>
-                                <input
-                                  type="checkbox"
-                                  checked={apiSyncModelCatalogToCodex}
-                                  disabled={addStatus === "loading"}
-                                  onChange={(event) => {
-                                    setApiSyncModelCatalogToCodex(
-                                      event.target.checked,
-                                    );
-                                    setApiModelCatalogError(null);
-                                  }}
-                                />
-                                <span className="codex-import-api-service-switch" />
-                              </label>
-                            )}
-                          </>
+                          <CodexProviderModelCatalog
+                            value={apiModelCatalogInput}
+                            count={apiModelCatalogDraft.length}
+                            baseUrl={apiBaseUrlInput}
+                            apiKey={apiKeyInput.trim() || localPlaceholderKey}
+                            scope={`${apiProviderPresetId}:${managedProviderId}:${managedProviderApiKeyId}`}
+                            wireApi={apiModelFetchWireApi}
+                            authScheme={apiModelFetchAuthScheme}
+                            loading={apiModelCatalogFetching}
+                            disabled={addStatus === "loading"}
+                            onLoadingChange={setApiModelCatalogFetching}
+                            onChange={(value) => {
+                              setApiModelCatalogInput(value);
+                              setApiModelCatalogError(null);
+                            }}
+                          />
                         )}
+                        {apiModelCatalogError && (
+                          <div className="add-status error api-model-catalog-error" role="alert">
+                            <CircleAlert size={16} />
+                            <span>{apiModelCatalogError}</span>
+                          </div>
+                        )}
+                        {apiModelCatalogSyncAvailable && (
+                          <CodexProviderModelSyncToggle
+                            label={t("codex.api.modelCatalog.syncToggle")}
+                            description={t("codex.api.modelCatalog.syncDescription")}
+                            checked={apiSyncModelCatalogToCodex}
+                            disabled={addStatus === "loading"}
+                            onChange={(checked) => {
+                              setApiSyncModelCatalogToCodex(checked);
+                              setApiModelCatalogError(null);
+                            }}
+                          />
+                        )}
+                        <CodexProviderModelSyncToggle
+                          label={t("codex.api.modelCatalog.syncApiService")}
+                          description={t("codex.api.modelCatalog.syncApiServiceDescription")}
+                          checked={apiSyncModelCatalogToApiService}
+                          disabled={addStatus === "loading"}
+                          onChange={setApiSyncModelCatalogToApiService}
+                        />
+                        <CodexProviderModelSyncToggle
+                          label={t("codex.importApiService.toggle")}
+                          description={t("codex.importApiService.description")}
+                          checked={syncImportedToApiService}
+                          disabled={addStatus === "loading"}
+                          onChange={handleSyncImportedToApiServiceChange}
+                        />
                       </div>
                     )}
                     {addTab === "token" && (

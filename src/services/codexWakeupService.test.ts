@@ -2,6 +2,68 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { loadHookModule } from '../../tests/helpers/reactHookHarness';
 
+test('local reconciliation defaults to inspection and sends explicit review separately', async () => {
+  const calls: any[] = [];
+  const { exports } = loadHookModule(new URL('./codexWakeupService.ts', import.meta.url), {
+    '@tauri-apps/api/core': {
+      invoke: async (command: string, payload: any) => {
+        assert.equal(command, 'codex_wakeup_reconcile_local_run');
+        calls.push(payload);
+        return {
+          resolved: payload.effectsReviewed, processClear: true, unknownOperations: 0,
+          requiresManualReview: !payload.effectsReviewed, artifactDirectory: '/private/run', message: 'receipt',
+        };
+      },
+    },
+  });
+  const inspection = await exports.reconcileCodexLocalRun('run');
+  assert.equal(inspection.requires_manual_review, true);
+  assert.equal(inspection.artifact_directory, '/private/run');
+  assert.equal((await exports.reconcileCodexLocalRun('run', true)).resolved, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
+    { runId: 'run', effectsReviewed: false }, { runId: 'run', effectsReviewed: true },
+  ]);
+});
+
+test('local task configuration survives the frontend wire round trip without changing legacy tasks', async () => {
+  const { exports } = loadHookModule(new URL('./codexWakeupService.ts', import.meta.url), {
+    '@tauri-apps/api/core': {
+      invoke: async (_command: string, payload: any) => {
+        assert.equal(payload.tasks[0].executionBackend, 'codex_exec');
+        assert.equal(payload.tasks[0].localExecution.workingDirectory, '/tmp/local task');
+        assert.equal(payload.tasks[0].localExecution.sandboxMode, 'workspace-write');
+        assert.deepEqual(payload.tasks[0].localExecution.requiredDependencies.commands, ['lark-cli']);
+        assert.deepEqual(payload.tasks[0].localExecution.toolWriteAuthorizations, ['feishu_approval.approve']);
+        assert.equal(payload.tasks[0].localExecution.networkPolicy, 'inherit');
+        assert.deepEqual(JSON.parse(JSON.stringify(payload.tasks[0].localExecution.modelSource)), { kind: 'api_service_pool', apiKeyId: 'existing-scope' });
+        assert.equal(payload.tasks[1].executionBackend, undefined);
+        assert.equal(payload.tasks[1].localExecution, undefined);
+        return payload;
+      },
+    },
+  });
+  const legacy = {
+    id: 'legacy', name: 'Wakeup', enabled: true, account_ids: ['one'],
+    schedule: { kind: 'daily', weekly_days: [], daily_time: '09:00' }, created_at: 1, updated_at: 1,
+  };
+  const local = {
+    ...legacy, id: 'local', execution_backend: 'codex_exec',
+    local_execution: {
+      working_directory: '/tmp/local task', config_source_home: '/tmp/source home',
+      sandbox_mode: 'workspace-write', network_access: true,
+      network_policy: 'inherit', model_source: { kind: 'api_service_pool', api_key_id: 'existing-scope' },
+      additional_writable_directories: ['/tmp/downloads'], timeout_seconds: 1200,
+      required_dependencies: { commands: ['lark-cli'], skills: ['lark-approval'], mcp_servers: [] },
+      workflow: 'feishu_approval',
+      tool_write_authorizations: ['feishu_approval.approve'],
+    },
+  };
+  const state = await exports.saveCodexWakeupState(true, [local, legacy], []);
+  assert.deepEqual(JSON.parse(JSON.stringify(state.tasks[0].local_execution)), local.local_execution);
+  assert.equal(state.tasks[0].execution_backend, 'codex_exec');
+  assert.equal(state.tasks[1].execution_backend, undefined);
+});
+
 test('Codex wakeup service round-trips a quota-reset delay and older schedules without one', async () => {
   const { exports } = loadHookModule(new URL('./codexWakeupService.ts', import.meta.url), {
     '@tauri-apps/api/core': {

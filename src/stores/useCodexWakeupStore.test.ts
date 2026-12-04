@@ -29,3 +29,18 @@ test('a quota refresh re-reads the wakeup plan after an older read finishes', as
   assert.equal(reads, 2);
   assert.equal(store.getState().state.tasks[0].next_run_at, 500);
 });
+
+test('an admitted local run keeps its receipt when the following UI refresh fails', async () => {
+  const receipt = { run_id: 'canonical-run', records: [], success_count: 0, failure_count: 0 };
+  const { exports } = loadHookModule(new URL('./useCodexWakeupStore.ts', import.meta.url), {
+    '../services/codexWakeupService': {
+      runCodexWakeupTask: async () => receipt,
+      getCodexWakeupState: async () => { throw new Error('readback unavailable'); },
+      getCodexWakeupCliStatus: async () => null,
+    },
+  });
+  const store = exports.useCodexWakeupStore;
+  assert.deepEqual(await store.getState().runTask('task', 'proposed-run'), receipt);
+  assert.equal(store.getState().runningTaskId, null);
+  assert.match(store.getState().error, /readback unavailable/);
+});

@@ -4,10 +4,11 @@
 
 mod commands;
 pub mod error;
+mod frontend_smoke;
+mod local_task_smoke;
 mod models;
 mod modules;
 mod utils;
-mod frontend_smoke;
 
 #[cfg(test)]
 mod dependency_tls_tests;
@@ -75,9 +76,8 @@ pub fn get_app_handle() -> Option<&'static tauri::AppHandle> {
 #[cfg(test)]
 mod tests {
     use super::{
-        configure_main_window_decorations,
-        has_enabled_periodic_account_refresh, should_hide_startup_minimized_window,
-        should_preserve_main_window_for_background_refresh,
+        configure_main_window_decorations, has_enabled_periodic_account_refresh,
+        should_hide_startup_minimized_window, should_preserve_main_window_for_background_refresh,
         should_preserve_main_window_for_menu_bar_refresh,
     };
     use crate::modules::config::UserConfig;
@@ -389,7 +389,12 @@ fn summarize_deep_link_args(args: &[String]) -> Vec<String> {
 
 fn configure_main_window_decorations(config: &mut tauri::Config, is_linux: bool) {
     if is_linux {
-        if let Some(main) = config.app.windows.iter_mut().find(|window| window.label == "main") {
+        if let Some(main) = config
+            .app
+            .windows
+            .iter_mut()
+            .find(|window| window.label == "main")
+        {
             main.decorations = false;
         }
     }
@@ -402,6 +407,9 @@ fn create_app_context() -> tauri::Context<tauri::Wry> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if local_task_smoke::try_run() {
+        return;
+    }
     if frontend_smoke::try_run() {
         return;
     }
@@ -1375,6 +1383,7 @@ pub fn run() {
             commands::codex::create_pending_codex_oauth_account,
             commands::codex::fetch_codex_account_note_mail_url,
             commands::codex::codex_wakeup_get_cli_status,
+            commands::codex::codex_wakeup_local_readiness,
             #[cfg(any(unix, windows))]
             modules::codex_cli_daemon::codex_restart_cli_daemon,
             commands::codex::codex_wakeup_update_runtime_config,
@@ -1388,6 +1397,7 @@ pub fn run() {
             commands::codex::codex_wakeup_release_scope,
             commands::codex::codex_wakeup_test,
             commands::codex::codex_wakeup_pending_confirmations,
+            commands::codex::codex_wakeup_reconcile_local_run,
             commands::codex::codex_wakeup_respond_confirmation,
             commands::codex::codex_wakeup_run_task,
             commands::codex::codex_wakeup_run_enabled_tasks,
@@ -2063,16 +2073,21 @@ pub fn run() {
                     modules::logger::log_info("[Window] 主窗口已销毁，应用继续在托盘运行");
                 } else {
                     let first_shutdown = modules::app_lifecycle::begin_shutdown();
-                    let wait_for_native =
-                        first_shutdown && modules::codex_local_access::native_api_running();
+                    let local_tasks_active =
+                        first_shutdown && modules::codex_local_tasks::has_active_runs();
+                    let wait_for_native = first_shutdown
+                        && (modules::codex_local_access::native_api_running()
+                            || local_tasks_active);
                     if wait_for_native {
                         api.prevent_exit();
                         // An async timeout cannot preempt a synchronous filesystem/process probe.
                         let watchdog_app = app_handle.clone();
+                        let watchdog_timeout =
+                            modules::app_lifecycle::exit_watchdog_timeout(local_tasks_active);
                         if let Err(error) = std::thread::Builder::new()
                             .name("native-api-exit-watchdog".into())
                             .spawn(move || {
-                                std::thread::sleep(std::time::Duration::from_secs(20));
+                                std::thread::sleep(watchdog_timeout);
                                 watchdog_app.exit(0);
                             })
                         {
@@ -2094,8 +2109,9 @@ pub fn run() {
                     modules::codex_proxy_engine::shutdown_all();
                     let app_to_exit = app_handle.clone();
                     tauri::async_runtime::spawn(async move {
+                        modules::codex_local_tasks::shutdown().await;
                         if tokio::time::timeout(
-                            std::time::Duration::from_secs(20),
+                            modules::app_lifecycle::API_SHUTDOWN_TIMEOUT,
                             modules::codex_local_access::shutdown_local_access_gateway_for_app_exit(
                             ),
                         )
@@ -2122,6 +2138,7 @@ pub fn run() {
                 modules::antigravity_composer_status::stop_all();
                 modules::codex_proxy_engine::shutdown_all();
                 tauri::async_runtime::spawn(async {
+                    modules::codex_local_tasks::shutdown().await;
                     modules::codex_local_access::shutdown_local_access_gateway_for_app_exit().await;
                 });
             }

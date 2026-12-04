@@ -142,6 +142,44 @@ impl RunStore {
         put_run(&conn, &task.id, Some(&RunState::from(task)), true)
     }
 
+    /// Stamp legacy results with their existing configuration before publishing
+    /// changed rules. A failed rule write leaves the old result valid; a crash
+    /// after publication cannot attach it to a different local execution.
+    /// The caller holds the task-state locks.
+    pub(super) fn bind_local_run_revisions(
+        &self,
+        current: &CodexWakeupState,
+        next: &CodexWakeupState,
+    ) -> Result<(), String> {
+        let mut conn = self.open()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(error)?;
+        {
+            let mut read = tx
+                .prepare("SELECT payload FROM task_runs WHERE task_id=?1")
+                .map_err(error)?;
+            for task in &current.tasks {
+                if !super::is_local_task(task)
+                    && !next.tasks.iter().any(|next| {
+                        next.id == task.id && super::is_local_task(next)
+                    })
+                {
+                    continue;
+                }
+                let mut runtime = read_run(&mut read, &task.id)?
+                    .unwrap_or_else(|| RunState::from(task));
+                if runtime.local_task_revision.is_some() || !runtime.has_result() {
+                    continue;
+                }
+                runtime.local_task_revision =
+                    Some(crate::modules::codex_local_tasks::task_revision(task));
+                put_run(&tx, &task.id, Some(&runtime), true)?;
+            }
+        }
+        tx.commit().map_err(error)
+    }
+
     fn read_legacy(&self) -> Result<Option<(PathBuf, CodexWakeupState)>, String> {
         read_document_with_backup(&self.legacy)
     }
@@ -282,6 +320,9 @@ struct RunState {
     last_success_count: Option<u32>,
     last_failure_count: Option<u32>,
     last_duration_ms: Option<u64>,
+    local_result: Option<crate::modules::codex_local_tasks::LocalTaskResult>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    local_task_revision: Option<String>,
     updated_at: i64,
 }
 
@@ -295,6 +336,9 @@ impl From<&CodexWakeupTask> for RunState {
             last_success_count: task.last_success_count,
             last_failure_count: task.last_failure_count,
             last_duration_ms: task.last_duration_ms,
+            local_result: task.local_result.clone(),
+            local_task_revision: super::is_local_task(task)
+                .then(|| crate::modules::codex_local_tasks::task_revision(task)),
             updated_at: task.updated_at,
         }
     }
@@ -309,9 +353,21 @@ impl RunState {
             || self.last_success_count.is_some()
             || self.last_failure_count.is_some()
             || self.last_duration_ms.is_some()
+            || self.local_result.is_some()
     }
 
-    fn apply(self, task: &mut CodexWakeupTask) {
+    fn apply(mut self, task: &mut CodexWakeupTask) {
+        if self.local_task_revision.as_ref().is_some_and(|revision| {
+            *revision != crate::modules::codex_local_tasks::task_revision(task)
+        }) {
+            self.quota_reset_plan = None;
+            self.local_result = None;
+            self.last_status = None;
+            self.last_message = None;
+            self.last_success_count = None;
+            self.last_failure_count = None;
+            self.last_duration_ms = None;
+        }
         task.quota_reset_plan = self.quota_reset_plan;
         task.last_run_at = self.last_run_at;
         task.last_status = self.last_status;
@@ -319,6 +375,7 @@ impl RunState {
         task.last_success_count = self.last_success_count;
         task.last_failure_count = self.last_failure_count;
         task.last_duration_ms = self.last_duration_ms;
+        task.local_result = self.local_result;
         task.updated_at = task.updated_at.max(self.updated_at);
     }
 }
@@ -439,6 +496,50 @@ mod tests {
             serde_json::from_value(serde_json::json!({ "enabled": true, "tasks": tasks })).unwrap();
         fs::write(path, serde_json::to_vec_pretty(&state).unwrap()).unwrap();
         state
+    }
+
+    #[test]
+    fn legacy_revision_binding_preserves_old_rules_and_invalidates_only_new_contexts() {
+        let temporary = tempfile::tempdir().unwrap();
+        let legacy = temporary.path().join("tasks.json");
+        let mut original = fixture(&legacy, 1);
+        original.tasks[0].execution_backend = Some("codex_exec".into());
+        original.tasks[0].local_result = Some(crate::modules::codex_local_tasks::LocalTaskResult {
+            execution_status: "completed".into(),
+            business_status: "completed".into(),
+            evidence_level: "agent_report".into(),
+            tool_count: 1,
+            blocked_reason: None,
+        });
+        let store = RunStore::new(legacy.clone());
+        store.save_rules(&original, &[&original.tasks[0]]).unwrap();
+        let conn = store.open().unwrap();
+        // A row from an older version has no configuration stamp.
+        let mut payload = serde_json::to_value(RunState::from(&original.tasks[0])).unwrap();
+        payload.as_object_mut().unwrap().remove("localTaskRevision");
+        conn.execute(
+            "UPDATE task_runs SET payload=?2 WHERE task_id=?1",
+            params![original.tasks[0].id, payload.to_string()],
+        ).unwrap();
+        drop(conn);
+        let mut next = original.clone();
+        next.tasks[0].prompt = Some("Changed instructions".into());
+        store.bind_local_run_revisions(&original, &next).unwrap();
+        // A crash or failed rule write at this point preserves the old result.
+        let before_publication = store.load().unwrap();
+        assert_eq!(before_publication.tasks[0].last_status.as_deref(), Some("success"));
+        assert!(before_publication.tasks[0].local_result.is_some());
+        store.save_rules(&next, &[]).unwrap();
+        let after_publication = store.load().unwrap();
+        assert!(after_publication.tasks[0].last_status.is_none());
+        assert!(after_publication.tasks[0].last_success_count.is_none());
+        assert!(after_publication.tasks[0].local_result.is_none());
+        // A second edit must not rebind the first result to the intermediate task.
+        let mut subsequent = after_publication.clone();
+        subsequent.tasks[0].prompt = Some("Third instructions".into());
+        store.bind_local_run_revisions(&after_publication, &subsequent).unwrap();
+        store.save_rules(&subsequent, &[]).unwrap();
+        assert!(store.load().unwrap().tasks[0].last_status.is_none());
     }
 
     #[test]

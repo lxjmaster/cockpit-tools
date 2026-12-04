@@ -3103,7 +3103,9 @@ export function useCodexModelProviderManagerController({
           undefined,
           wireApi,
           provider.supportsWebsockets,
-          undefined,
+          linkedAccount
+            ? undefined
+            : !isOpenAIOfficial && wireApi === "responses" && Boolean(effective.modelCatalog?.length),
           effective.modelContextWindows,
           effective.authScheme,
         );

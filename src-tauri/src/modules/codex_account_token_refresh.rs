@@ -376,6 +376,13 @@ pub(crate) async fn prepare_account_for_quota_query_with_runtime_snapshot(
     account_id: &str,
     runtime_snapshot: &CodexQuotaRuntimeSnapshot,
 ) -> Result<CodexAccount, String> {
+    if crate::modules::codex_local_account_lease::busy(account_id)? {
+        let account = load_account(account_id).ok_or("CODEX_LOCAL_ACCOUNT_MISSING")?;
+        if account.is_api_key_auth() || !codex_oauth::is_token_expired(&account.tokens.access_token) {
+            return Ok(account);
+        }
+        return Err("CODEX_LOCAL_ACCOUNT_REFRESH_BUSY".into());
+    }
     let lock = codex_token_lock_for(account_id);
     let _guard = lock.lock().await;
     let mut account =

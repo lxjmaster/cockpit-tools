@@ -1376,6 +1376,33 @@ fn profile_mutation_lock_allows_one_writer_and_rejects_the_concurrent_writer() {
 
 #[cfg(any(unix, target_os = "windows"))]
 #[test]
+fn local_task_profile_lease_survives_uncertain_child_and_releases_after_cleanup() {
+    let root = tempfile::tempdir().unwrap();
+    let profile = root.path().join("profile");
+    let run = root.path().join("run");
+    std::fs::create_dir_all(&profile).unwrap();
+    std::fs::create_dir_all(&run).unwrap();
+    #[cfg(unix)]
+    {
+        let alias = root.path().join("alias");
+        std::os::unix::fs::symlink(&profile, &alias).unwrap();
+        assert_eq!(super::codex_profile_mutation_lock_path(&profile),
+            super::codex_profile_mutation_lock_path(&alias));
+    }
+    let lease = super::try_acquire_profile_mutation_lease(&profile, "local-task-test").unwrap();
+    lease.bind_local_run(&run).unwrap();
+    std::fs::write(run.join("launch.json"), "{}").unwrap();
+    drop(lease);
+    assert!(super::try_acquire_profile_mutation_lease(&profile, "must-wait").is_err());
+    std::fs::write(run.join("process.json"),
+        r#"{"state":"not_started","cleanup_complete":true}"#).unwrap();
+    let recovered = super::try_acquire_profile_mutation_lease(&profile, "cleanup-proven").unwrap();
+    drop(recovered);
+    assert!(!super::codex_profile_mutation_lock_path(&profile).exists());
+}
+
+#[cfg(any(unix, target_os = "windows"))]
+#[test]
 fn profile_mutation_lock_direct_home_still_contends_with_the_linked_home() {
     use std::fs;
     use std::io::{Error, ErrorKind};

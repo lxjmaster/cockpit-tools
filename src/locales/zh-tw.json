@@ -3754,6 +3754,7 @@
       "apiKeyHiddenHint": "API Key 已隱藏，點擊顯示",
       "modelCatalog": {
         "launchHint": "請在 Cockpit 中用此帳號啟動 Codex，以套用已儲存的模型設定。",
+        "restartHint": "模型清單已儲存到 Cockpit。啟用此帳號並啟動 Codex 後即可使用。",
         "label": "模型清單",
         "fetch": "從上游取得",
         "fetching": "取得中...",
@@ -3761,6 +3762,8 @@
         "placeholder": "每行填寫一個模型 ID，也可以使用逗號分隔。",
         "editHint": "上游結果只會填入目前草稿，可在儲存前刪除、補充或調整模型。",
         "syncToggle": "同步供應商模型到 Codex",
+        "syncApiService": "同步供應商模型到 API 服務",
+        "syncApiServiceDescription": "帳號加入 API 服務帳號池後，使用此模型清單提供服務。",
         "syncDescription": "在 Cockpit 中用此帳號啟動 Codex 時套用此模型清單。若已有自訂目錄，將優先使用該目錄。",
         "fetchCredentialsRequired": "請先填寫 API Key 和 Base URL。",
         "fetchEmpty": "上游未回傳可用模型，已保留目前清單。",

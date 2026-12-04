@@ -4,6 +4,21 @@ export const CODEX_ACCOUNT_SERVICE_REQUEST = 'codex-account-service-request';
 export const CODEX_ACCOUNT_SERVICE_APPLIED = 'codex-account-service-applied';
 export const CODEX_ACCOUNT_SERVICE_DRAFT_RESULT = 'codex-account-service-draft-result';
 export const CODEX_ACCOUNT_SERVICE_DRAFT_CANCEL = 'codex-account-service-draft-cancel';
+export const CODEX_EDIT_API_KEY_ACCOUNT_EVENT = 'codex-edit-api-key-account';
+
+let pendingApiKeyEditorId: string | null = null;
+
+export function requestCodexEditApiKeyAccount(accountId: string): void {
+  pendingApiKeyEditorId = accountId;
+  window.dispatchEvent(new Event(CODEX_EDIT_API_KEY_ACCOUNT_EVENT));
+}
+
+export function takeCodexEditApiKeyAccount(): string | null {
+  const accountId = pendingApiKeyEditorId;
+  pendingApiKeyEditorId = null;
+  return accountId;
+}
+
 export const CODEX_OFFICIAL_AUTHORIZATION_MANAGE = 'codex-official-authorization-manage';
 let pendingManage = false;
 export function requestCodexOfficialAuthorizationManagement(): void {

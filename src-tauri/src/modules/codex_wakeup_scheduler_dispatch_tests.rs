@@ -19,6 +19,72 @@ const CHILD: &str = "COCKPIT_TEST_SCHEDULED_WAKEUP";
 const RESET_TASK: &str = "quota-reset-fixture";
 
 #[test]
+fn local_scheduler_records_a_disappeared_workspace_once() {
+    const TEST_NAME: &str = "local_scheduler_records_a_disappeared_workspace_once";
+    if std::env::var_os(CHILD).is_none() {
+        let root = tempfile::tempdir().unwrap();
+        run_isolated(root.path(), TEST_NAME, "run");
+        return;
+    }
+    fixture_runtime().block_on(async {
+        let root = crate::modules::account::get_data_dir().unwrap();
+        let workspace = root.join("workspace");
+        let source = root.join("source");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&source).unwrap();
+        let now = Local::now().timestamp();
+        let state = serde_json::from_value(json!({
+            "enabled":true, "tasks":[{
+                "id":"local-disappeared","name":"Local fixture","enabled":true,
+                "accountIds":[], "executionBackend":"codex_exec",
+                "localExecution":{
+                    "workingDirectory":workspace,"configSourceHome":source,
+                    "modelSource":{"kind":"local_config"}
+                },
+                "schedule":{"kind":"interval","intervalHours":1},
+                "createdAt":now - 7200,"updatedAt":now
+            }]
+        }))
+        .unwrap();
+        codex_wakeup::save_state(&state).unwrap();
+        std::fs::rename(&workspace, root.join("moved-workspace")).unwrap();
+        let due = now - 1;
+        let first = run_task(None, "local-disappeared", "scheduled", None, Some(due))
+            .await
+            .unwrap()
+            .unwrap();
+        let repeated = run_task(None, "local-disappeared", "scheduled", None, Some(due))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.run_id, repeated.run_id);
+        assert_eq!(first.failure_count, 1);
+        assert!(first.records[0]
+            .error
+            .as_deref()
+            .unwrap()
+            .starts_with("CODEX_LOCAL_WORKING_DIRECTORY_UNAVAILABLE"));
+        let store = crate::modules::codex_local_task_store::Store::new(
+            root.join("codex_local_runs.sqlite"),
+        );
+        assert_eq!(store.watermark("local-disappeared").unwrap(), Some(due));
+        assert_eq!(
+            store.get(&first.run_id).unwrap().unwrap().state,
+            crate::modules::codex_local_task_store::OccurrenceState::Failed
+        );
+        assert_eq!(
+            codex_wakeup::load_history(false)
+                .unwrap()
+                .records
+                .iter()
+                .filter(|record| record.run_id == first.run_id)
+                .count(),
+            1
+        );
+    });
+}
+
+#[test]
 fn scheduled_wakeup_uses_selected_accounts_and_continues_after_a_failure() {
     if std::env::var_os(CHILD).is_some() {
         fixture_runtime().block_on(scheduled_dispatch());
@@ -65,7 +131,11 @@ fn quota_reset_timing_reads_only_selected_indexed_accounts() {
     }
     let mut index = codex_account::load_account_index();
     index.accounts.retain(|account| account.id != "not-indexed");
-    let unselected = index.accounts.iter_mut().find(|account| account.id == "unselected").unwrap();
+    let unselected = index
+        .accounts
+        .iter_mut()
+        .find(|account| account.id == "unselected")
+        .unwrap();
     unselected.email = "old-summary@example.invalid".into();
     codex_account::save_account_index(&index).unwrap();
 
@@ -73,10 +143,15 @@ fn quota_reset_timing_reads_only_selected_indexed_accounts() {
         "id": RESET_TASK, "name": "Scope reset reads", "enabled": true,
         "accountIds": ["selected", "not-indexed"], "createdAt": now, "updatedAt": now,
         "schedule": {"kind": "quota_reset", "quotaResetWindow": "primary_window"}
-    })).unwrap();
+    }))
+    .unwrap();
     assert_eq!(quota_reset_timing(&task, now).next, Some(reset));
     let index = codex_account::load_account_index();
-    let unselected = index.accounts.iter().find(|account| account.id == "unselected").unwrap();
+    let unselected = index
+        .accounts
+        .iter()
+        .find(|account| account.id == "unselected")
+        .unwrap();
     assert_eq!(unselected.email, "old-summary@example.invalid");
 }
 
@@ -105,7 +180,8 @@ fn quota_reset_plan_prefers_refreshed_primary_after_seeing_only_weekly() {
             "lastRunAt": now,
             "schedule": {"kind": "quota_reset", "quotaResetWindow": "either"}
         }]
-    })).unwrap();
+    }))
+    .unwrap();
     let saved = codex_wakeup::save_state(&state).unwrap();
     assert_eq!(saved.tasks[0].next_run_at, Some(weekly));
 
@@ -122,7 +198,10 @@ fn quota_reset_plan_prefers_refreshed_primary_after_seeing_only_weekly() {
 
     let updated = codex_wakeup::load_state().unwrap();
     assert_eq!(updated.tasks[0].next_run_at, Some(primary));
-    assert_eq!(current_due_at(&updated.tasks[0], chrono::Local::now()), None);
+    assert_eq!(
+        current_due_at(&updated.tasks[0], chrono::Local::now()),
+        None
+    );
 }
 
 #[test]
@@ -160,9 +239,16 @@ fn delayed_quota_reset_survives_refresh_and_restart_without_replay() {
             let before = Local.timestamp_opt(due - 1, 0).unwrap();
             assert_eq!(current_due_at(task, before), None);
             assert_eq!(quota_reset_timing(task, before.timestamp()).next, Some(due));
-            assert_eq!(current_due_at(task, Local.timestamp_opt(due, 0).unwrap()), Some(due));
-            let _lease = codex_wakeup::try_task_run_lease(RESET_TASK).unwrap().unwrap();
-            let claimed = codex_wakeup::claim_task_run(RESET_TASK, Some(due), true).unwrap().unwrap();
+            assert_eq!(
+                current_due_at(task, Local.timestamp_opt(due, 0).unwrap()),
+                Some(due)
+            );
+            let _lease = codex_wakeup::try_task_run_lease(RESET_TASK)
+                .unwrap()
+                .unwrap();
+            let claimed = codex_wakeup::claim_task_run(RESET_TASK, Some(due), true)
+                .unwrap()
+                .unwrap();
             assert!(claimed.quota_reset_plan.is_none());
         }
         Ok("reopen") => {
@@ -367,7 +453,9 @@ async fn scheduled_dispatch() {
     assert_eq!(state.tasks[0].last_failure_count, Some(1));
     assert_eq!(state.tasks[0].last_message, batch.records[1].error);
     let history = codex_wakeup::load_history(false).unwrap().records;
-    assert!(history.iter().any(|record| record.account_id == "selected-c" && record.http_status == Some(201)));
+    assert!(history
+        .iter()
+        .any(|record| record.account_id == "selected-c" && record.http_status == Some(201)));
     assert_eq!(
         history
             .iter()

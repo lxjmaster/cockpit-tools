@@ -4,7 +4,7 @@ import { CodexApiModelRefreshButton } from "../components/codex/CodexApiModelRef
 import { appendClaudeCodeModelAliases } from "../utils/codexServiceModelAliases";
 import { ModalErrorMessage } from "../components/ModalErrorMessage";
 import { CodexKeyBudgetEditor, CodexKeyBudgetSummary } from '../components/codex/CodexKeyBudgetEditor';
-import { requestCodexOfficialAuthorizationManagement } from "../utils/codexAccountServiceNavigation";
+import { requestCodexEditApiKeyAccount, requestCodexOfficialAuthorizationManagement } from "../utils/codexAccountServiceNavigation";
 import { useChatGptPlanOverview } from "../hooks/useChatGptPlanOverview";
 import { CodexServiceAccountDetails } from "../components/codex/CodexServiceAccountDetails";
 import { codexServiceDisplayRows } from "../utils/chatgptPlanOverview";
@@ -23,11 +23,11 @@ import { CodexKeyModelAllowlistEditor } from "../components/codex/CodexKeyModelA
 import { useMemo, useState } from "react";
 import { CodexReceiveTimeoutField } from "../components/codex/CodexReceiveTimeoutField";
 import { CodexOverloadHistory, useCodexOverloadCounts } from "./CodexOverloadHistory";
-import { isCodexAgentIdentityAccount, isCodexApiKeyAccount, isCodexChatgptPlanAccount, isCodexWebSessionAccount } from "../types/codex";
+import { isCodexAgentIdentityAccount, isCodexApiKeyAccount, isCodexChatgptPlanAccount, isCodexNewApiAccount, isCodexWebSessionAccount } from "../types/codex";
 import { formatCodexGatewayModeError } from "../utils/codexGatewayError";
 import { CodexSessionIdentityMappingControl } from "../components/codex/CodexSessionIdentityMappingControl";
 import { CodexSpeedControl } from "../components/codex/CodexSpeedControl";
-import { Activity, BadgeDollarSign, ChevronDown, Check, CircleAlert, Copy, Eye, EyeOff, FolderPlus, Gauge, Image, Pin, PinOff, Play, Plus, Power, RefreshCw, Route, ShieldCheck, SlidersHorizontal, Trash2, Undo2, Wrench, X } from "lucide-react";
+import { Activity, BadgeDollarSign, ChevronDown, Check, CircleAlert, Copy, Eye, EyeOff, FolderPlus, Gauge, Image, Pencil, Pin, PinOff, Play, Plus, Power, RefreshCw, Route, ShieldCheck, SlidersHorizontal, Trash2, Undo2, Wrench, X } from "lucide-react";
 import { CodexIcon } from "../components/icons/CodexIcon";
 import { CodexApiCustomModels } from "../components/codex/CodexApiCustomModels";
 import { ManualHelpIconButton } from "../components/ManualHelpIconButton";
@@ -1762,6 +1762,29 @@ export function CodexApiServiceView(props: CodexApiServiceViewProps) {
                             {presentation.planLabel}
                           </span>
                         </div>
+                        <div className="codex-api-service-head-actions">
+                          {isCodexApiKeyAccount(account) && !isCodexNewApiAccount(account)
+                            && !isCodexChatgptPlanAccount(account) && !account.upstream_grok_account_id && (
+                            <button
+                              type="button"
+                              className="folder-icon-btn"
+                              title={t("codex.modelProviders.editTitle")}
+                              aria-label={t("codex.modelProviders.editTitle")}
+                              onClick={() => requestCodexEditApiKeyAccount(account.id)}
+                              disabled={busy}
+                            >
+                              <Pencil size={14} />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="folder-icon-btn"
+                            onClick={() => void handleRemoveMember(account.id)}
+                            disabled={busy}
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </div>
                         <CodexServiceAccountDetails account={account} mask={maskAccountText} />
                         <div className="codex-api-service-account-meta">
                           <span>
@@ -1859,14 +1882,6 @@ export function CodexApiServiceView(props: CodexApiServiceViewProps) {
                             onSave={async (value) => setState(await codexLocalAccessService.updateCodexLocalAccessAccountConcurrencyLimit(account.id, value))} />
                         )}
                         <CodexServiceMemberAuthorization account={account} accounts={localAccessAccounts} grants={planGrants.accounts} memberIds={collection?.accountIds ?? []} pausedAccountIds={collection?.pausedAccountIds} />
-                        <button
-                          type="button"
-                          className="folder-icon-btn"
-                          onClick={() => void handleRemoveMember(account.id)}
-                          disabled={busy}
-                        >
-                          <Trash2 size={14} />
-                        </button>
                       </div>
                     );
                   })
