@@ -1,3 +1,10 @@
+import {
+  DEFAULT_QUOTA_RESET_COOLDOWN_MINUTES,
+  MAX_QUOTA_RESET_COOLDOWN_MINUTES,
+  isValidQuotaResetCooldownMinutes,
+  normalizeQuotaResetCooldownMinutes,
+} from '../utils/wakeupQuotaResetCooldown';
+import { ResponsiveDisclosure } from '../components/ResponsiveDisclosure';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { LOCAL_HISTORY_TIMEOUT, useLocalHistory, type LocalHistoryRead } from '../hooks/useLocalHistory';
@@ -29,12 +36,18 @@ import {
 } from '../utils/accountFilters';
 import { getAccountGroups, type AccountGroup } from '../services/accountGroupService';
 import { formatGoogleValidationUrl } from '../utils/googleValidationUrl';
+import { calculateNextIntervalRuns } from '../utils/antigravityWakeupSchedule';
 import {
   isPrivacyModeEnabledByDefault,
   maskSensitiveValue,
   PRIVACY_MODE_CHANGED_EVENT,
 } from '../utils/privacy';
-import { formatWakeupRuntimeError } from '../utils/wakeupRuntimeError';
+import {
+  formatWakeupRuntimeError,
+  getWakeupErrorDisplayText,
+  parseWakeupStructuredError,
+  type WakeupStructuredErrorPayload,
+} from '../utils/wakeupRuntimeError';
 import { ModalErrorMessage, useModalErrorState } from '../components/ModalErrorMessage';
 import { useEscClose } from '../hooks/useEscClose';
 import { OverviewTabsHeader } from '../components/OverviewTabsHeader';
@@ -52,7 +65,6 @@ import {
 } from '../services/antigravityWakeupStateService';
 
 const MAX_HISTORY_ITEMS = 100;
-const WAKEUP_ERROR_JSON_PREFIX = 'AG_WAKEUP_ERROR_JSON:';
 const APP_PATH_NOT_FOUND_PREFIX = 'APP_PATH_NOT_FOUND:';
 const UNGROUPED_ACCOUNT_GROUP_FILTER_KEY = '__ungrouped__';
 
@@ -80,6 +92,8 @@ const buildWakeupTestScopeId = () =>
 
 type Translator = (key: string, options?: Record<string, unknown>) => string;
 const getReadableModelLabel = (id: string) => getAntigravityModelDisplayName(id);
+// Match the native scheduler's ASCII case-insensitive lookup.
+const wakeupAccountKey = (email: string) => email.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
 
 type TriggerMode = 'scheduled' | 'crontab' | 'quota_reset' | 'startup';
 
@@ -123,40 +137,6 @@ interface WakeupHistoryRecord {
   message?: string;
   duration?: number;
 }
-
-type WakeupStructuredErrorKind = 'verification_required' | 'quota' | 'temporary' | 'generic';
-
-interface WakeupStructuredErrorPayload {
-  version?: number;
-  kind?: WakeupStructuredErrorKind;
-  message?: string;
-  errorCode?: number | null;
-  validationUrl?: string | null;
-  trajectoryId?: string | null;
-  errorMessageJson?: string | null;
-  stepJson?: string | null;
-}
-
-const parseWakeupStructuredError = (message?: string | null): WakeupStructuredErrorPayload | null => {
-  if (!message || typeof message !== 'string') return null;
-  if (!message.startsWith(WAKEUP_ERROR_JSON_PREFIX)) return null;
-  const payloadText = message.slice(WAKEUP_ERROR_JSON_PREFIX.length).trim();
-  if (!payloadText) return null;
-  try {
-    const parsed = JSON.parse(payloadText) as WakeupStructuredErrorPayload;
-    if (!parsed || typeof parsed !== 'object') return null;
-    return parsed;
-  } catch {
-    return null;
-  }
-};
-
-const getWakeupErrorDisplayText = (message?: string | null): string => {
-  if (!message) return '';
-  const payload = parseWakeupStructuredError(message);
-  if (!payload) return message;
-  return (payload.message || '').trim() || message;
-};
 
 interface WakeupInvokeResult {
   reply: string;
@@ -327,31 +307,7 @@ const calculateNextRuns = (config: ScheduleConfig, count: number, now = new Date
   } else if (config.repeatMode === 'interval') {
     const startMinutes = parseTimeToMinutes(config.intervalStartTime, 7 * 60);
     const endMinutes = parseTimeToMinutes(config.intervalEndTime, 22 * 60);
-    const intervalHours = Math.max(1, config.intervalHours || 4);
-    const intervalMs = intervalHours * 60 * 60 * 1000;
-
-    for (let dayOffset = 0; dayOffset < 7 && results.length < count; dayOffset += 1) {
-      const baseDate = new Date(now);
-      baseDate.setDate(baseDate.getDate() + dayOffset);
-
-      const windowStart = new Date(baseDate);
-      windowStart.setHours(Math.floor(startMinutes / 60), startMinutes % 60, 0, 0);
-      const windowEnd = new Date(baseDate);
-      windowEnd.setHours(Math.floor(endMinutes / 60), endMinutes % 60, 0, 0);
-      if (startMinutes > endMinutes) {
-        windowEnd.setDate(windowEnd.getDate() + 1);
-      }
-
-      for (
-        let candidate = new Date(windowStart);
-        candidate <= windowEnd && results.length < count;
-        candidate = new Date(candidate.getTime() + intervalMs)
-      ) {
-        if (candidate > now) {
-          results.push(new Date(candidate));
-        }
-      }
-    }
+    return calculateNextIntervalRuns(startMinutes, endMinutes, config.intervalHours || 4, count, now);
   }
 
   return results.slice(0, count);
@@ -685,6 +641,7 @@ export function WakeupTasksPage({ onNavigate }: WakeupPageProps) {
   } = useModalErrorState('');
   const [formTimeWindowEnabled, setFormTimeWindowEnabled] = useState(false);
   const [formWeeklyResetOnly, setFormWeeklyResetOnly] = useState(false);
+  const [formQuotaResetCooldownMinutes, setFormQuotaResetCooldownMinutes] = useState(String(DEFAULT_QUOTA_RESET_COOLDOWN_MINUTES));
   const [formTimeWindowStart, setFormTimeWindowStart] = useState('09:00');
   const [formTimeWindowEnd, setFormTimeWindowEnd] = useState('18:00');
   const [formFallbackTimes, setFormFallbackTimes] = useState<string[]>(['07:00']);
@@ -950,11 +907,21 @@ export function WakeupTasksPage({ onNavigate }: WakeupPageProps) {
     () => filteredFormAccounts.map((account) => account.email),
     [filteredFormAccounts],
   );
-  const formSelectedAccountSet = useMemo(() => new Set(formSelectedAccounts), [formSelectedAccounts]);
+  const formSelectedAccountSet = useMemo(
+    () => new Set(formSelectedAccounts.map(wakeupAccountKey)),
+    [formSelectedAccounts],
+  );
+  const formAvailableAccountSet = useMemo(
+    () => new Set(accountEmails.map(wakeupAccountKey)),
+    [accountEmails],
+  );
+  const unlistedFormAccounts = formSelectedAccounts.filter(
+    (email) => !formAvailableAccountSet.has(wakeupAccountKey(email)),
+  );
   const formSelectedVisibleAccountsCount = useMemo(
     () =>
       filteredFormAccountEmails.reduce(
-        (count, email) => (formSelectedAccountSet.has(email) ? count + 1 : count),
+        (count, email) => (formSelectedAccountSet.has(wakeupAccountKey(email)) ? count + 1 : count),
         0,
       ),
     [filteredFormAccountEmails, formSelectedAccountSet],
@@ -1164,52 +1131,6 @@ export function WakeupTasksPage({ onNavigate }: WakeupPageProps) {
     };
     loadModels();
   }, [accounts, currentAccount?.id, quotaModelKeys, t]);
-
-  useEffect(() => {
-    if (tasks.length === 0) return;
-    if (accountEmails.length === 0 && filteredModels.length === 0) return;
-
-    let changed = false;
-    const modelIds = filteredModels.map((model) => model.id);
-    const nextTasks = tasks.map((task) => {
-      let nextSchedule = normalizeSchedule({ ...DEFAULT_SCHEDULE, ...task.schedule });
-      if (accountEmails.length > 0) {
-        const nextAccounts = nextSchedule.selectedAccounts.filter((email) =>
-          accountEmails.includes(email)
-        );
-        if (nextAccounts.length === 0) {
-          nextAccounts.push(accountEmails[0]);
-        }
-        if (nextAccounts.join('|') !== nextSchedule.selectedAccounts.join('|')) {
-          nextSchedule = { ...nextSchedule, selectedAccounts: nextAccounts };
-          changed = true;
-        }
-      }
-
-      if (modelIds.length > 0) {
-        const nextModels = nextSchedule.selectedModels.filter((id) => modelIds.includes(id));
-        if (nextModels.length === 0) {
-          nextModels.push(getPreferredAntigravityWakeupModelId(filteredModels));
-        }
-        if (nextModels.join('|') !== nextSchedule.selectedModels.join('|')) {
-          nextSchedule = { ...nextSchedule, selectedModels: nextModels };
-          changed = true;
-        }
-      }
-
-      if (nextSchedule !== task.schedule) {
-        return { ...task, schedule: nextSchedule };
-      }
-      return task;
-    });
-
-    if (changed) {
-      void updateRules((current) => current.tasks === tasks
-        ? { ...current, tasks: nextTasks }
-        : current
-      ).catch(reportRulesSaveError);
-    }
-  }, [tasks, accountEmails, filteredModels, updateRules, reportRulesSaveError]);
 
   useEffect(() => {
     if (filteredModels.length === 0) {
@@ -1527,7 +1448,9 @@ export function WakeupTasksPage({ onNavigate }: WakeupPageProps) {
       return `${t('wakeup.triggerSource.startup')} +${schedule.startupDelayMinutes}${t('settings.general.minutes')}`;
     }
     if (schedule.wakeOnReset) {
-      return t(schedule.weeklyResetOnly ? 'wakeup.form.weeklyQuotaResetOnly' : 'wakeup.format.quotaReset');
+      return schedule.weeklyResetOnly
+        ? t('wakeup.form.weeklyQuotaResetOnly')
+        : t('wakeup.format.quotaResetCooldown', { minutes: normalizeQuotaResetCooldownMinutes(schedule.quotaResetCooldownMinutes) });
     }
     if (schedule.crontab) {
       return t('wakeup.format.crontab', { expr: schedule.crontab });
@@ -1595,6 +1518,7 @@ export function WakeupTasksPage({ onNavigate }: WakeupPageProps) {
     setFormConfirmTimeoutMinutes(5);
     setFormTimeWindowEnabled(false);
     setFormWeeklyResetOnly(false);
+    setFormQuotaResetCooldownMinutes(String(DEFAULT_QUOTA_RESET_COOLDOWN_MINUTES));
     setFormTimeWindowStart('09:00');
     setFormTimeWindowEnd('18:00');
     setFormFallbackTimes(['07:00']);
@@ -1621,12 +1545,8 @@ export function WakeupTasksPage({ onNavigate }: WakeupPageProps) {
     setFormIntervalHours(schedule.intervalHours || 4);
     setFormIntervalStart(schedule.intervalStartTime || '07:00');
     setFormIntervalEnd(schedule.intervalEndTime || '22:00');
-    setFormSelectedModels(
-      schedule.selectedModels.length ? schedule.selectedModels.filter((id) => modelById.has(id)) : []
-    );
-    setFormSelectedAccounts(
-      schedule.selectedAccounts.length ? schedule.selectedAccounts.filter((email) => accountEmails.includes(email)) : []
-    );
+    setFormSelectedModels([...schedule.selectedModels]);
+    setFormSelectedAccounts([...schedule.selectedAccounts]);
     setFormAccountSearchQuery('');
     setFormTypeFilter([]);
     setFormTagFilter([]);
@@ -1640,6 +1560,7 @@ export function WakeupTasksPage({ onNavigate }: WakeupPageProps) {
     setFormStartupDelayMinutes(String(startupDelayMinutes > 0 ? startupDelayMinutes : 1));
     setFormTimeWindowEnabled(Boolean(schedule.timeWindowEnabled));
     setFormWeeklyResetOnly(Boolean(schedule.weeklyResetOnly));
+    setFormQuotaResetCooldownMinutes(String(normalizeQuotaResetCooldownMinutes(schedule.quotaResetCooldownMinutes)));
     setFormTimeWindowStart(schedule.timeWindowStart || '09:00');
     setFormTimeWindowEnd(schedule.timeWindowEnd || '18:00');
     setFormFallbackTimes(schedule.fallbackTimes?.length ? [...schedule.fallbackTimes] : ['07:00']);
@@ -1776,19 +1697,21 @@ export function WakeupTasksPage({ onNavigate }: WakeupPageProps) {
 
   const selectVisibleFormAccounts = useCallback(() => {
     setFormSelectedAccounts((prev) => {
-      const next = new Set(prev);
-      filteredFormAccountEmails.forEach((email) => next.add(email));
-      return Array.from(next);
+      const selected = new Set(prev.map(wakeupAccountKey));
+      const next = [...prev];
+      for (const email of filteredFormAccountEmails) {
+        const key = wakeupAccountKey(email);
+        if (selected.has(key)) continue;
+        selected.add(key);
+        next.push(email);
+      }
+      return next;
     });
   }, [filteredFormAccountEmails]);
 
   const clearVisibleFormAccounts = useCallback(() => {
-    setFormSelectedAccounts((prev) => {
-      if (prev.length === 0) return prev;
-      const next = new Set(prev);
-      filteredFormAccountEmails.forEach((email) => next.delete(email));
-      return Array.from(next);
-    });
+    const visible = new Set(filteredFormAccountEmails.map(wakeupAccountKey));
+    setFormSelectedAccounts((prev) => prev.filter((email) => !visible.has(wakeupAccountKey(email))));
   }, [filteredFormAccountEmails]);
 
   const toggleAllFormAccountsSelection = useCallback(() => {
@@ -1949,6 +1872,13 @@ export function WakeupTasksPage({ onNavigate }: WakeupPageProps) {
   const handleSaveTask = async () => {
     if (savingTask) return;
     clearFormError();
+    if (formTriggerMode === 'quota_reset' && !formWeeklyResetOnly &&
+      !isValidQuotaResetCooldownMinutes(Number(formQuotaResetCooldownMinutes))) {
+      reportFormError(t('wakeup.form.quotaResetCooldownInvalid', {
+        min: DEFAULT_QUOTA_RESET_COOLDOWN_MINUTES, max: MAX_QUOTA_RESET_COOLDOWN_MINUTES,
+      }));
+      return;
+    }
     const name = formName.trim();
     if (!name) {
       reportFormError(t('wakeup.notice.nameRequired'));
@@ -2034,6 +1964,8 @@ export function WakeupTasksPage({ onNavigate }: WakeupPageProps) {
       crontab: formTriggerMode === 'crontab' ? formCrontab.trim() : undefined,
       wakeOnReset: formTriggerMode === 'quota_reset',
       weeklyResetOnly: formTriggerMode === 'quota_reset' && formWeeklyResetOnly ? true : undefined,
+      quotaResetCooldownMinutes: formTriggerMode === 'quota_reset' && !formWeeklyResetOnly
+        ? Number(formQuotaResetCooldownMinutes) : undefined,
       startupDelayMinutes,
       customPrompt: formCustomPrompt.trim() || undefined,
       maxOutputTokens: normalizeMaxOutputTokens(formMaxOutputTokens, 0),
@@ -2232,7 +2164,13 @@ export function WakeupTasksPage({ onNavigate }: WakeupPageProps) {
               {wakeupEnabled ? t('wakeup.statusEnabled') : t('wakeup.statusDisabled')}
             </span>
             <label className="wakeup-switch" onClick={handleToggleWakeup}>
-              <input type="checkbox" checked={wakeupEnabled} readOnly />
+              <input
+                type="checkbox"
+                checked={wakeupEnabled}
+                aria-label={t('wakeup.globalToggle')}
+                aria-describedby="wakeup-network-notice"
+                readOnly
+              />
               <span className="wakeup-slider" />
             </label>
           </div>
@@ -2241,24 +2179,28 @@ export function WakeupTasksPage({ onNavigate }: WakeupPageProps) {
           <button className="btn btn-primary" onClick={openCreateModal}>
             <Plus size={16} /> {t('wakeup.newTask')}
           </button>
-          <button
-            className="btn btn-secondary"
-            onClick={openTestModal}
-          >
-            {t('wakeup.runTest')}
-          </button>
-          <button className="btn btn-secondary" onClick={openHistoryModal}>
-            {historyRecords.length > 0 && !historyMigrating && !historyReadError
-              ? t('wakeup.historyCount', { count: historyRecords.length })
-              : t('wakeup.history')}
-          </button>
-          {accounts.length === 0 && (
-            <button className="btn btn-secondary" onClick={() => onNavigate?.('overview')}>
-              {t('wakeup.gotoAddAccount')}
+          <ResponsiveDisclosure>
+            <button
+              className="btn btn-secondary"
+              onClick={openTestModal}
+            >
+              {t('wakeup.runTest')}
             </button>
-          )}
+            <button className="btn btn-secondary" onClick={openHistoryModal}>
+              {historyRecords.length > 0 && !historyMigrating && !historyReadError
+                ? t('wakeup.historyCount', { count: historyRecords.length })
+                : t('wakeup.history')}
+            </button>
+            {accounts.length === 0 && (
+              <button className="btn btn-secondary" onClick={() => onNavigate?.('overview')}>
+                {t('wakeup.gotoAddAccount')}
+              </button>
+            )}
+          </ResponsiveDisclosure>
         </div>
       </div>
+
+      <p className="wakeup-hint" id="wakeup-network-notice">{t('wakeup.networkNotice')}</p>
 
       {notice && (
         <div className={`action-message${notice.tone ? ` ${notice.tone}` : ''}`}>
@@ -2752,6 +2694,17 @@ export function WakeupTasksPage({ onNavigate }: WakeupPageProps) {
                         {model.displayName}
                       </button>
                     ))}
+                  {!modelsLoading && formSelectedModels.filter((id) => !modelById.has(id)).map((id) => (
+                    <button
+                      key={id}
+                      type="button"
+                      className="wakeup-chip selected"
+                      aria-pressed="true"
+                      onClick={() => setFormSelectedModels((prev) => prev.filter((value) => value !== id))}
+                    >
+                      {getReadableModelLabel(id)} · {t('wakeup.form.targetNotListed')}
+                    </button>
+                  ))}
                 </div>
               </div>
               <div className="wakeup-form-group">
@@ -2818,7 +2771,7 @@ export function WakeupTasksPage({ onNavigate }: WakeupPageProps) {
                     <span className="verification-account-select-count wakeup-account-select-count">
                       {formSelectedVisibleAccountsCount}/{filteredFormAccountEmails.length}
                       {filteredFormAccountEmails.length !== accountEmails.length
-                        ? ` · ${formSelectedAccounts.length}/${accountEmails.length}`
+                        ? ` · ${formSelectedAccounts.length - unlistedFormAccounts.length}/${accountEmails.length}`
                         : ''}
                     </span>
                   </div>
@@ -2830,7 +2783,8 @@ export function WakeupTasksPage({ onNavigate }: WakeupPageProps) {
                     ) : (
                       filteredFormAccounts.map((account) => {
                         const maskedEmail = maskAccountText(account.email);
-                        const isSelected = formSelectedAccountSet.has(account.email);
+                        const emailKey = wakeupAccountKey(account.email);
+                        const isSelected = formSelectedAccountSet.has(emailKey);
                         const planBadge = getAntigravityTierBadge(account.quota);
                         return (
                           <label
@@ -2843,7 +2797,9 @@ export function WakeupTasksPage({ onNavigate }: WakeupPageProps) {
                               checked={isSelected}
                               onChange={() =>
                                 setFormSelectedAccounts((prev) =>
-                                  toggleListValue(prev, account.email, { allowEmpty: true }),
+                                  isSelected
+                                    ? prev.filter((email) => wakeupAccountKey(email) !== emailKey)
+                                    : [...prev, account.email],
                                 )
                               }
                             />
@@ -2860,6 +2816,23 @@ export function WakeupTasksPage({ onNavigate }: WakeupPageProps) {
                         );
                       })
                     )}
+                    {unlistedFormAccounts.map((email) => {
+                      const maskedEmail = maskAccountText(email);
+                      return (
+                        <label key={email} className="verification-account-item selected">
+                          <input
+                            type="checkbox"
+                            className="verification-checkbox-input"
+                            checked
+                            onChange={() => setFormSelectedAccounts((prev) => prev.filter((value) => value !== email))}
+                          />
+                          <span className="verification-checkbox-ui" aria-hidden="true" />
+                          <span className="verification-account-item-email" title={maskedEmail}>
+                            {maskedEmail} · {t('wakeup.form.targetNotListed')}
+                          </span>
+                        </label>
+                      );
+                    })}
                   </div>
                 </div>
               </div>
@@ -3147,6 +3120,28 @@ export function WakeupTasksPage({ onNavigate }: WakeupPageProps) {
                     </div>
                     <p className="wakeup-hint">{t('wakeup.form.weeklyQuotaResetHint')}</p>
                   </div>
+                  {!formWeeklyResetOnly && (
+                    <div className="wakeup-form-group">
+                      <label htmlFor="wakeup-quota-reset-cooldown">{t('wakeup.form.quotaResetCooldownLabel')}</label>
+                      <div className="wakeup-inline-row">
+                        <input
+                          id="wakeup-quota-reset-cooldown"
+                          className="wakeup-input wakeup-input-small"
+                          type="number"
+                          min={DEFAULT_QUOTA_RESET_COOLDOWN_MINUTES}
+                          max={MAX_QUOTA_RESET_COOLDOWN_MINUTES}
+                          step={1}
+                          value={formQuotaResetCooldownMinutes}
+                          onChange={(event) => setFormQuotaResetCooldownMinutes(event.target.value)}
+                          aria-describedby="wakeup-quota-reset-cooldown-hint"
+                        />
+                        <span>{t('settings.general.minutes')}</span>
+                      </div>
+                      <p id="wakeup-quota-reset-cooldown-hint" className="wakeup-hint">
+                        {t('wakeup.form.quotaResetCooldownHint', { min: DEFAULT_QUOTA_RESET_COOLDOWN_MINUTES })}
+                      </p>
+                    </div>
+                  )}
                   <div className="wakeup-form-group">
                     <div className="wakeup-form-row">
                       <label>{t('wakeup.form.timeWindowEnabled')}</label>

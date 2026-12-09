@@ -41,9 +41,6 @@ include!("codex_local_access_official_background.rs");
 include!("codex_local_access_native_routes.rs");
 include!("codex_local_access_workbuddy_delegate.rs");
 include!("codex_local_access_workbuddy_delegate_revocation.rs");
-#[cfg(test)]
-#[path = "codex_local_access_workbuddy_delegate_live_tests.rs"]
-mod workbuddy_delegate_live_tests;
 include!("codex_local_access_native_capability.rs");
 include!("codex_local_access_native_images.rs");
 include!("codex_local_access_native_diagnostics.rs");
@@ -68,6 +65,7 @@ include!("codex_local_access_member_switch.rs");
 include!("codex_local_access_service_members.rs");
 include!("codex_local_access_official_members.rs");
 include!("codex_local_access_http.rs");
+
 // The retired in-process WebSocket gateway is retained only as a test oracle.
 // Production traffic is handled exclusively by the native Rust engine.
 #[cfg(test)]

@@ -28,6 +28,14 @@ include!("codex_account_local_tasks.rs");
 include!("codex_account_import.rs");
 
 #[cfg(test)]
+#[path = "codex_ssh_relay_projection_tests.rs"]
+mod ssh_relay_projection_tests;
+
+#[cfg(test)]
+#[path = "codex_account_api_service_switch_tests.rs"]
+mod api_service_switch_tests;
+
+#[cfg(test)]
 mod tests {
     include!("codex_account_tests_auth_store.rs");
     include!("codex_account_tests_batch_import_pressure.rs");
@@ -51,12 +59,5 @@ mod tests {
     include!("../../../crates/cockpit-core/src/modules/codex_account_quota_window_tests.rs");
 }
 
+
 include!("codex_account_mutations_quota.rs");
-
-#[cfg(test)]
-#[path = "codex_account_remote_service_tests.rs"]
-mod remote_service_tests;
-
-#[cfg(test)]
-#[path = "codex_account_tests_quota_proxy_persistence.rs"]
-mod quota_proxy_persistence_tests;

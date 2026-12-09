@@ -186,12 +186,6 @@ fn save_account_index_locked(index: &AccountIndex) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(test)]
-fn save_account_index(index: &AccountIndex) -> Result<(), String> {
-    let _lock = lock_account_index()?;
-    save_account_index_locked(index)
-}
-
 pub(crate) fn schedule_index_store<T>(store: crate::modules::antigravity_account_index_store::IndexStore<T>)
 where
     T: crate::modules::antigravity_account_index_store::IndexDocument + Send + 'static,
@@ -274,7 +268,11 @@ pub fn load_account(account_id: &str) -> Result<Account, String> {
                         || e.message.contains("valid license")
                 })
                 .unwrap_or(false);
-            if is_spurious {
+            let fallback_failed = account
+                .agy_quota_check
+                .as_ref()
+                .is_some_and(|check| check.error.is_some() && !check.fallback_succeeded);
+            if is_spurious && !fallback_failed {
                 account.quota_error = None;
                 if account.disabled_reason.as_deref() == Some("subscription_required") {
                     account.disabled_reason = None;
@@ -300,15 +298,27 @@ pub fn load_account(account_id: &str) -> Result<Account, String> {
     Ok(account)
 }
 
+pub(crate) fn storage_value(account: &Account) -> Result<serde_json::Value, String> {
+    let mut value = serde_json::to_value(account).map_err(|e| format!("序列化账号失败: {}", e))?;
+    if let Some(raw) = account.egress_proxy_url.as_ref() {
+        value
+            .as_object_mut()
+            .ok_or_else(|| "序列化账号失败".to_string())?
+            .insert("egress_proxy_url".into(), serde_json::json!(raw));
+    }
+    Ok(value)
+}
+
 /// 保存账号数据
 pub fn save_account(account: &Account) -> Result<(), String> {
     let accounts_dir = get_accounts_dir()?;
     let account_path = accounts_dir.join(format!("{}.json", account.id));
+    let persisted = storage_value(account)?;
 
     crate::modules::secure_account_storage::write_account_file_preserving_fields(
         &account_path,
         "antigravity",
-        account,
+        &persisted,
         &[(
             "",
             &[
@@ -550,6 +560,7 @@ pub fn upsert_account(
             account.disabled_reason = None;
         }
         account.quota_error = None;
+        account.agy_quota_check = None;
         account.update_last_used();
         account
     } else {
@@ -1134,6 +1145,18 @@ fn reported_auto_switch_groups(
         .collect()
 }
 
+fn account_with_effective_quota_now(account: &Account) -> Account {
+    if account.disabled {
+        return account.clone();
+    }
+    let Some(quota) = account.quota.as_ref() else {
+        return account.clone();
+    };
+    let mut effective = account.clone();
+    effective.quota = Some(quota.effective_now());
+    effective
+}
+
 fn evaluate_auto_switch_trigger(
     account: &Account,
     threshold: i32,
@@ -1163,6 +1186,9 @@ fn evaluate_auto_switch_trigger(
             hit_groups: Vec::new(),
         });
     }
+
+    let effective_account = account_with_effective_quota_now(account);
+    let account = &effective_account;
 
     let Some(quota) = account.quota.as_ref() else {
         return None;
@@ -1216,6 +1242,9 @@ fn can_be_auto_switch_candidate(
         return false;
     }
 
+    let effective_account = account_with_effective_quota_now(account);
+    let account = &effective_account;
+
     let Some(quota) = account.quota.as_ref() else {
         return false;
     };
@@ -1250,7 +1279,8 @@ fn can_be_quota_alert_candidate(account: &Account, current_id: &str) -> bool {
 }
 
 fn average_quota_percentage(account: &Account) -> f64 {
-    let Some(quota) = account.quota.as_ref() else {
+    let effective_account = account_with_effective_quota_now(account);
+    let Some(quota) = effective_account.quota.as_ref() else {
         return 0.0;
     };
     if quota.models.is_empty() {
@@ -1311,8 +1341,8 @@ pub(crate) fn pick_quota_alert_recommendation(
 ) -> Option<Account> {
     let mut candidates: Vec<Account> = accounts
         .iter()
+        .map(account_with_effective_quota_now)
         .filter(|a| can_be_quota_alert_candidate(a, current_id))
-        .cloned()
         .collect();
 
     if candidates.is_empty() {
@@ -1457,7 +1487,10 @@ pub fn run_quota_alert_if_needed() -> Result<Option<QuotaAlertPayload>, String> 
         None => return Ok(None),
     };
 
-    let accounts = list_accounts()?;
+    let accounts: Vec<Account> = list_accounts()?
+        .into_iter()
+        .map(|account| account_with_effective_quota_now(&account))
+        .collect();
     let current = match accounts.iter().find(|a| a.id == current_id) {
         Some(acc) => acc,
         None => return Ok(None),
@@ -1538,7 +1571,10 @@ async fn run_auto_switch_if_needed_inner() -> Result<Option<Account>, String> {
         None => return Ok(None),
     };
 
-    let accounts = list_accounts()?;
+    let accounts: Vec<Account> = list_accounts()?
+        .into_iter()
+        .map(|account| account_with_effective_quota_now(&account))
+        .collect();
     let monitored_account_ids = resolve_monitored_auto_switch_account_ids(
         &account_scope_mode,
         &cfg.auto_switch_selected_account_ids,
@@ -2417,7 +2453,10 @@ mod tests {
             last_used: old_account.last_used,
         });
         index.current_account_id = Some(legacy_id.clone());
-        save_account_index(&index).expect("save legacy index");
+        {
+            let _lock = lock_account_index().expect("lock legacy index");
+            save_account_index_locked(&index).expect("save legacy index");
+        }
 
         // 模拟分组中关联了该旧 UUID
         let data_dir = get_data_dir().unwrap();
@@ -2471,6 +2510,40 @@ mod tests {
         let group_account_ids = parsed_groups[0]["accountIds"].as_array().unwrap();
         assert_eq!(group_account_ids.len(), 1);
         assert_eq!(group_account_ids[0].as_str(), Some(legacy_id.as_str()));
+    }
+
+    #[test]
+    fn account_serialization_omits_legacy_egress_url_while_storage_preserves_it() {
+        let _lock = TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let _guard = TestEnvGuard::new("antigravity-core-egress-redaction-test");
+
+        let token = TokenData::new(
+            "access-token".to_string(),
+            "refresh-token".to_string(),
+            3600,
+            Some("core.redaction@example.com".to_string()),
+            None,
+            None,
+        );
+        let mut account = Account::new(
+            "core-redaction".to_string(),
+            "core.redaction@example.com".to_string(),
+            token,
+        );
+        account.egress_proxy_url = Some("http://user:TOPSECRET@127.0.0.1:8080".to_string());
+
+        let public = serde_json::to_string(&account).unwrap();
+        assert!(!public.contains("TOPSECRET"));
+        assert!(!public.contains("egress_proxy_url"));
+
+        save_account(&account).unwrap();
+        let reloaded = load_account(&account.id).unwrap();
+        assert_eq!(
+            reloaded.egress_proxy_url.as_deref(),
+            Some("http://user:TOPSECRET@127.0.0.1:8080")
+        );
     }
 }
 

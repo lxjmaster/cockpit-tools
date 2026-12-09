@@ -22,7 +22,7 @@ fn daemon_notice_requires_a_successful_auth_commit_even_if_config_later_fails() 
         let result = super::write_auth_file_to_dir_with_after_commit(&dir, &account, || {
             assert!(dir.join("auth.json").is_file());
             notices.set(notices.get() + 1);
-        });
+        }, true);
         assert_eq!(notices.get(), usize::from(blocked != Some("auth.json")));
         assert_eq!(result.is_ok(), blocked.is_none());
         fs::remove_dir_all(dir).unwrap();
@@ -49,14 +49,14 @@ fn daemon_notice_does_not_repeat_for_an_unchanged_auth_bundle() {
     for _ in 0..2 {
         super::write_auth_file_to_dir_with_after_commit(&dir, &account, || {
             notices.set(notices.get() + 1);
-        })
+        }, true)
         .unwrap();
     }
     assert_eq!(notices.get(), 1);
     account.tokens.access_token = "next.access.token".to_string();
     super::write_auth_file_to_dir_with_after_commit(&dir, &account, || {
         notices.set(notices.get() + 1);
-    })
+    }, true)
     .unwrap();
     assert_eq!(notices.get(), 2);
     // Access-token-only accounts use the official personal_access_token shape,
@@ -67,7 +67,7 @@ fn daemon_notice_does_not_repeat_for_an_unchanged_auth_bundle() {
         account.tokens.access_token = token.into();
         super::write_auth_file_to_dir_with_after_commit(&dir, &account, || {
             notices.set(notices.get() + 1);
-        })
+        }, true)
         .unwrap();
     }
     assert_eq!(notices.get(), 4);
@@ -104,7 +104,7 @@ fn switching_supplier_with_the_same_key_notifies_after_the_bundle_is_written() {
         super::write_bundle_with_cli_daemon_notice(
             &dir,
             |credentials_changed| {
-                super::write_prepared_account_bundle(&dir, &second, credentials_changed)?;
+                super::write_prepared_account_bundle(&dir, &second, credentials_changed, true)?;
                 assert!(!credentials_changed.get());
                 Ok(())
             },

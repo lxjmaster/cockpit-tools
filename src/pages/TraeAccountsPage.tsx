@@ -1,3 +1,8 @@
+import { ExternalAuthorizationAction } from '../components/authorization/ExternalAuthorizationAction';
+import { AccountOverviewToolbar } from '../components/AccountOverviewToolbar';
+import { ProviderAccountProxyButton } from '../components/codex/ProviderAccountProxyButton';
+import { isProviderProxyPlatform } from '../utils/proxyManagementNavigation';
+import { ResponsiveDisclosure } from '../components/ResponsiveDisclosure';
 import { CURRENT_ACCOUNT_CHANGED_EVENT, type AccountSyncEventPayload } from '../utils/accountSyncEvents';
 import type { FlowNoticeSettingKey } from '../utils/durableUiSettings';
 import { useAccountsOverviewFilterState } from '../hooks/useAccountsOverviewFilterState';
@@ -393,7 +398,6 @@ export function TraeAccountsPage({ platformId = 'trae' }: TraeAccountsPageProps)
     oauthSupportsManualCallback,
     handleCopyOauthUrl,
     handleRetryOauth,
-    handleOpenOauthUrl,
     handleSubmitOauthCallbackUrl,
     isFlowNoticeCollapsed,
     setIsFlowNoticeCollapsed,
@@ -635,13 +639,14 @@ export function TraeAccountsPage({ platformId = 'trae' }: TraeAccountsPageProps)
           : null;
 
       if (usage.usageModel === 'credits') {
-        const limit = usage.creditsUnlimited
-          ? t('common.shared.quota.unlimited') : formatNumber(usage.creditsLimit);
-        const known = usage.creditsUsed != null;
+        const known = usage.creditsUnlimited || usage.creditsRemaining != null || usage.creditsUsed != null;
+        const costText = usage.creditsUnlimited
+          ? t('common.shared.quota.unlimited')
+          : t('trae.quota.creditsLeft', { value: formatNumber(usage.creditsRemaining) });
         return {
           percentage, percentageText: usage.creditsUnlimited ? t('common.shared.quota.unlimited') : percentage == null ? '--' : `${percentage}%`,
           quotaClass: computeQuotaClass(percentage),
-          costText: `${t('common.shared.columns.credits')}: ${formatNumber(usage.creditsUsed)} / ${limit}`,
+          costText,
           statusText: !known ? t('trae.quota.statusUnknown') : usage.usageExhausted
             ? t('trae.quota.statusExhaustedFree') : t('trae.quota.statusSynced'),
           statusTone: !known ? 'unknown' : usage.usageExhausted ? 'warning' : 'normal',
@@ -905,17 +910,29 @@ export function TraeAccountsPage({ platformId = 'trae' }: TraeAccountsPageProps)
   // CN 积分账号按 CodeBuddy CN 的积分分组组件渲染；CN 遗留 fast_request/unknown 及国际站沿用紧凑配额卡
   const renderAccountQuota = useCallback(
     (account: TraeAccount, variant: 'card' | 'table') => {
-      if (isCnAccount(account) && getTraeUsage(account).usageModel === 'credits') {
-        return (
-          <CodeBuddyQuotaCategoryList
-            groups={getTraeCreditCategoryGroups(
-              account,
-              t as (key: string, defaultValue?: string) => string,
-            )}
-            formatNumber={formatNumber}
-            formatDateTime={formatTraeCreditDateTime}
-          />
-        );
+      if (isCnAccount(account)) {
+        const usage = getTraeUsage(account);
+        if (usage.usageModel === 'credits') {
+          const remaining = usage.creditsUnlimited
+            ? t('common.shared.quota.unlimited')
+            : formatNumber(usage.creditsRemaining);
+          return (
+            <div className="workbuddy-credits-summary">
+              <div className="workbuddy-credit-balance-value">
+                <span>{t('workbuddy.credits.total')}</span>
+                <strong>{remaining}</strong>
+              </div>
+              <CodeBuddyQuotaCategoryList
+                groups={getTraeCreditCategoryGroups(
+                  account,
+                  t as (key: string, defaultValue?: string) => string,
+                )}
+                formatNumber={formatNumber}
+                formatDateTime={formatTraeCreditDateTime}
+              />
+            </div>
+          );
+        }
       }
       if (!hasTraeQuotaData(account)) {
         return <div className="quota-empty">{t('common.shared.quota.noData', '暂无配额数据')}</div>;
@@ -979,6 +996,11 @@ export function TraeAccountsPage({ platformId = 'trae' }: TraeAccountsPageProps)
                 </span>
               )}
             </div>
+            {isProviderProxyPlatform(platformId) && (
+              <div className="provider-account-proxy-row">
+                <ProviderAccountProxyButton platform={platformId} accountId={account.id} />
+              </div>
+            )}
 
             <div className="account-sub-line">
               <span className="kiro-table-subline">
@@ -1024,13 +1046,6 @@ export function TraeAccountsPage({ platformId = 'trae' }: TraeAccountsPageProps)
                 </button>
                 <button
                   className="card-action-btn"
-                  onClick={() => openTagModal(account.id)}
-                  title={t('accounts.editTags', '编辑标签')}
-                >
-                  <Tag size={14} />
-                </button>
-                <button
-                  className="card-action-btn"
                   onClick={() => handleRefresh(account.id)}
                   disabled={refreshing === account.id}
                   title={t('common.refresh', '刷新')}
@@ -1040,22 +1055,31 @@ export function TraeAccountsPage({ platformId = 'trae' }: TraeAccountsPageProps)
                     className={refreshing === account.id ? 'loading-spinner' : ''}
                   />
                 </button>
-                <button
-                  className="card-action-btn export-btn"
-                  onClick={() =>
-                    handleExportByIds([account.id], resolveSingleExportBaseName(account))
-                  }
-                  title={t('common.shared.export.title', '导出')}
-                >
-                  <Upload size={14} />
-                </button>
-                <button
-                  className="card-action-btn danger"
-                  onClick={() => handleDelete(account.id)}
-                  title={t('common.delete', '删除')}
-                >
-                  <Trash2 size={14} />
-                </button>
+                <ResponsiveDisclosure variant="card">
+                  <button
+                    className="card-action-btn"
+                    onClick={() => openTagModal(account.id)}
+                    title={t('accounts.editTags', '编辑标签')}
+                  >
+                    <Tag size={14} />
+                  </button>
+                  <button
+                    className="card-action-btn export-btn"
+                    onClick={() =>
+                      handleExportByIds([account.id], resolveSingleExportBaseName(account))
+                    }
+                    title={t('common.shared.export.title', '导出')}
+                  >
+                    <Upload size={14} />
+                  </button>
+                  <button
+                    className="card-action-btn danger"
+                    onClick={() => handleDelete(account.id)}
+                    title={t('common.delete', '删除')}
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </ResponsiveDisclosure>
               </div>
             </div>
           </div>
@@ -1185,13 +1209,6 @@ export function TraeAccountsPage({ platformId = 'trae' }: TraeAccountsPageProps)
                 </button>
                 <button
                   className="action-btn"
-                  onClick={() => openTagModal(account.id)}
-                  title={t('accounts.editTags', '编辑标签')}
-                >
-                  <Tag size={14} />
-                </button>
-                <button
-                  className="action-btn"
                   onClick={() => handleRefresh(account.id)}
                   disabled={refreshing === account.id}
                   title={t('common.refresh', '刷新')}
@@ -1201,22 +1218,31 @@ export function TraeAccountsPage({ platformId = 'trae' }: TraeAccountsPageProps)
                     className={refreshing === account.id ? 'loading-spinner' : ''}
                   />
                 </button>
-                <button
-                  className="action-btn"
-                  onClick={() =>
-                    handleExportByIds([account.id], resolveSingleExportBaseName(account))
-                  }
-                  title={t('common.shared.export.title', '导出')}
-                >
-                  <Upload size={14} />
-                </button>
-                <button
-                  className="action-btn danger"
-                  onClick={() => handleDelete(account.id)}
-                  title={t('common.delete', '删除')}
-                >
-                  <Trash2 size={14} />
-                </button>
+                <ResponsiveDisclosure variant="row">
+                  <button
+                    className="action-btn"
+                    onClick={() => openTagModal(account.id)}
+                    title={t('accounts.editTags', '编辑标签')}
+                  >
+                    <Tag size={14} />
+                  </button>
+                  <button
+                    className="action-btn"
+                    onClick={() =>
+                      handleExportByIds([account.id], resolveSingleExportBaseName(account))
+                    }
+                    title={t('common.shared.export.title', '导出')}
+                  >
+                    <Upload size={14} />
+                  </button>
+                  <button
+                    className="action-btn danger"
+                    onClick={() => handleDelete(account.id)}
+                    title={t('common.delete', '删除')}
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </ResponsiveDisclosure>
               </div>
             </td>
           </tr>
@@ -1328,7 +1354,7 @@ export function TraeAccountsPage({ platformId = 'trae' }: TraeAccountsPageProps)
             </div>
           )}
 
-          <div className="toolbar">
+          <AccountOverviewToolbar>
             <div className="toolbar-left">
               <div className="search-box">
                 <Search size={16} className="search-icon" />
@@ -1357,127 +1383,129 @@ export function TraeAccountsPage({ platformId = 'trae' }: TraeAccountsPageProps)
                 </button>
               </div>
 
-              <MultiSelectFilterDropdown
-                options={tierFilterOptions}
-                selectedValues={filterTypes}
-                allLabel={t('common.shared.filter.all', '全部 ({{count}})', { count: tierSummary.all })}
-                filterLabel={t('common.shared.filterLabel', '筛选')}
-                clearLabel={t('accounts.clearFilter', '清空筛选')}
-                emptyLabel={t('common.none', '暂无')}
-                ariaLabel={t('common.shared.filterLabel', '筛选')}
-                onToggleValue={toggleFilterTypeValue}
-                onClear={clearFilterTypes}
-              />
+              <ResponsiveDisclosure variant="filters" label={(filterTypes.length + tagFilter.length) ? t('common.activeFilters', { count: filterTypes.length + tagFilter.length }) : t('accounts.filterLabel')} showLabel>
+                <MultiSelectFilterDropdown
+                  options={tierFilterOptions}
+                  selectedValues={filterTypes}
+                  allLabel={t('common.shared.filter.all', '全部 ({{count}})', { count: tierSummary.all })}
+                  filterLabel={t('common.shared.filterLabel', '筛选')}
+                  clearLabel={t('accounts.clearFilter', '清空筛选')}
+                  emptyLabel={t('common.none', '暂无')}
+                  ariaLabel={t('common.shared.filterLabel', '筛选')}
+                  onToggleValue={toggleFilterTypeValue}
+                  onClear={clearFilterTypes}
+                />
 
-              <div className="tag-filter" ref={tagFilterRef}>
-                <button
-                  type="button"
-                  className={`tag-filter-btn ${tagFilter.length > 0 ? 'active' : ''}`}
-                  onClick={() => setShowTagFilter((prev) => !prev)}
-                  aria-label={t('accounts.filterTags', '标签筛选')}
-                >
-                  <Tag size={14} />
-                  {tagFilter.length > 0
-                    ? `${t('accounts.filterTagsCount', '标签')}(${tagFilter.length})`
-                    : t('accounts.filterTags', '标签筛选')}
-                </button>
-                {showTagFilter && (
-                  <div
-                    ref={page.tagFilterPanelRef}
-                    className={`tag-filter-panel ${page.tagFilterPanelPlacement === 'top' ? 'open-top' : ''}`}
+                <div className="tag-filter" ref={tagFilterRef}>
+                  <button
+                    type="button"
+                    className={`tag-filter-btn ${tagFilter.length > 0 ? 'active' : ''}`}
+                    onClick={() => setShowTagFilter((prev) => !prev)}
+                    aria-label={t('accounts.filterTags', '标签筛选')}
                   >
-                    {availableTags.length === 0 ? (
-                      <div className="tag-filter-empty">
-                        {t('accounts.noAvailableTags', '暂无可用标签')}
-                      </div>
-                    ) : (
-                      <div className="tag-filter-options" style={page.tagFilterScrollContainerStyle}>
-                        {availableTags.map((tag) => (
-                          <label
-                            key={tag}
-                            className={`tag-filter-option ${tagFilter.includes(tag) ? 'selected' : ''}`}
-                          >
-                            <input
-                              type="checkbox"
-                              checked={tagFilter.includes(tag)}
-                              onChange={() => toggleTagFilterValue(tag)}
-                            />
-                            <span className="tag-filter-name">{tag}</span>
+                    <Tag size={14} />
+                    {tagFilter.length > 0
+                      ? `${t('accounts.filterTagsCount', '标签')}(${tagFilter.length})`
+                      : t('accounts.filterTags', '标签筛选')}
+                  </button>
+                  {showTagFilter && (
+                    <div
+                      ref={page.tagFilterPanelRef}
+                      className={`tag-filter-panel ${page.tagFilterPanelPlacement === 'top' ? 'open-top' : ''}`}
+                    >
+                      {availableTags.length === 0 ? (
+                        <div className="tag-filter-empty">
+                          {t('accounts.noAvailableTags', '暂无可用标签')}
+                        </div>
+                      ) : (
+                        <div className="tag-filter-options" style={page.tagFilterScrollContainerStyle}>
+                          {availableTags.map((tag) => (
+                            <label
+                              key={tag}
+                              className={`tag-filter-option ${tagFilter.includes(tag) ? 'selected' : ''}`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={tagFilter.includes(tag)}
+                                onChange={() => toggleTagFilterValue(tag)}
+                              />
+                              <span className="tag-filter-name">{tag}</span>
+                              <button
+                                type="button"
+                                className="tag-filter-delete"
+                                onClick={(event) => {
+                                  event.preventDefault();
+                                  event.stopPropagation();
+                                  requestDeleteTag(tag);
+                                }}
+                                aria-label={t('accounts.deleteTagAria', {
+                                  tag,
+                                  defaultValue: '删除标签 {{tag}}',
+                                })}
+                              >
+                                <X size={12} />
+                              </button>
+                            </label>
+                          ))}
+                        </div>
+                      )}
+                      <div className="tag-filter-divider" />
+                      <label className="tag-filter-group-toggle">
+                        <input
+                          type="checkbox"
+                          checked={groupByTag}
+                          onChange={(event) => setGroupByTag(event.target.checked)}
+                        />
+                        <span>{t('accounts.groupByTag', '按标签分组展示')}</span>
+                      </label>
+                      {(availableTags.length > 0 || tagFilter.length > 0) && (
+                        <div className="tag-filter-actions">
+                          {availableTags.length > 0 && (
                             <button
                               type="button"
-                              className="tag-filter-delete"
-                              onClick={(event) => {
-                                event.preventDefault();
-                                event.stopPropagation();
-                                requestDeleteTag(tag);
-                              }}
-                              aria-label={t('accounts.deleteTagAria', {
-                                tag,
-                                defaultValue: '删除标签 {{tag}}',
-                              })}
+                              className="tag-filter-action-btn"
+                              disabled={availableTags.every((tag) => tagFilter.includes(tag))}
+                              onClick={() => availableTags.forEach((tag) => { if (!tagFilter.includes(tag)) toggleTagFilterValue(tag); })}
                             >
-                              <X size={12} />
+                              {t('common.selectAll', '全选')}
                             </button>
-                          </label>
-                        ))}
-                      </div>
-                    )}
-                    <div className="tag-filter-divider" />
-                    <label className="tag-filter-group-toggle">
-                      <input
-                        type="checkbox"
-                        checked={groupByTag}
-                        onChange={(event) => setGroupByTag(event.target.checked)}
-                      />
-                      <span>{t('accounts.groupByTag', '按标签分组展示')}</span>
-                    </label>
-                    {(availableTags.length > 0 || tagFilter.length > 0) && (
-                      <div className="tag-filter-actions">
-                        {availableTags.length > 0 && (
-                          <button
-                            type="button"
-                            className="tag-filter-action-btn"
-                            disabled={availableTags.every((tag) => tagFilter.includes(tag))}
-                            onClick={() => availableTags.forEach((tag) => { if (!tagFilter.includes(tag)) toggleTagFilterValue(tag); })}
-                          >
-                            {t('common.selectAll', '全选')}
-                          </button>
-                        )}
-                        {tagFilter.length > 0 && (
-                          <button type="button" className="tag-filter-clear" onClick={clearTagFilter}>
-                            {t('accounts.clearFilter', '清空筛选')}
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
+                          )}
+                          {tagFilter.length > 0 && (
+                            <button type="button" className="tag-filter-clear" onClick={clearTagFilter}>
+                              {t('accounts.clearFilter', '清空筛选')}
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
 
-              <SingleSelectFilterDropdown
-                value={TRAE_KNOWN_SORT_KEYS.includes(sortBy as (typeof TRAE_KNOWN_SORT_KEYS)[number]) ? sortBy : 'created_at'}
-                options={[
-                  { value: 'created_at', label: t('accounts.sort.createdAt') },
-                  { value: 'plan', label: t('accounts.sort.plan') },
-                  { value: 'quota', label: t('accounts.sort.quota') },
-                ]}
-                ariaLabel={t('common.shared.sortLabel')}
-                icon={<ArrowDownWideNarrow size={14} />}
-                onChange={setSortBy}
-              />
+                <SingleSelectFilterDropdown
+                  value={TRAE_KNOWN_SORT_KEYS.includes(sortBy as (typeof TRAE_KNOWN_SORT_KEYS)[number]) ? sortBy : 'created_at'}
+                  options={[
+                    { value: 'created_at', label: t('accounts.sort.createdAt') },
+                    { value: 'plan', label: t('accounts.sort.plan') },
+                    { value: 'quota', label: t('accounts.sort.quota') },
+                  ]}
+                  ariaLabel={t('common.shared.sortLabel')}
+                  icon={<ArrowDownWideNarrow size={14} />}
+                  onChange={setSortBy}
+                />
 
-              <button
-                className="sort-direction-btn"
-                onClick={() => setSortDirection((prev) => (prev === 'desc' ? 'asc' : 'desc'))}
-                title={
-                  sortDirection === 'desc'
-                    ? t('common.shared.sort.descTooltip', '当前：降序，点击切换为升序')
-                    : t('common.shared.sort.ascTooltip', '当前：升序，点击切换为降序')
-                }
-                aria-label={t('common.shared.sort.toggleDirection', '切换排序方向')}
-              >
-                {sortDirection === 'desc' ? <ArrowDown size={15} /> : <ArrowUp size={15} />}
-              </button>
+                <button
+                  className="sort-direction-btn"
+                  onClick={() => setSortDirection((prev) => (prev === 'desc' ? 'asc' : 'desc'))}
+                  title={
+                    sortDirection === 'desc'
+                      ? t('common.shared.sort.descTooltip', '当前：降序，点击切换为升序')
+                      : t('common.shared.sort.ascTooltip', '当前：升序，点击切换为降序')
+                  }
+                  aria-label={t('common.shared.sort.toggleDirection', '切换排序方向')}
+                >
+                  {sortDirection === 'desc' ? <ArrowDown size={15} /> : <ArrowUp size={15} />}
+                </button>
+              </ResponsiveDisclosure>
             </div>
 
             <div className="toolbar-right">
@@ -1489,17 +1517,6 @@ export function TraeAccountsPage({ platformId = 'trae' }: TraeAccountsPageProps)
               >
                 <Plus size={14} />
               </button>
-              {isCnPlatform && (
-                <button
-                  className="btn btn-secondary icon-only"
-                  onClick={() => setShowCheckinModal(true)}
-                  disabled={accounts.length === 0}
-                  title={t('trae.checkin.modalTitle', '每日签到')}
-                  aria-label={t('trae.checkin.modalTitle', '每日签到')}
-                >
-                  <CalendarCheck size={14} />
-                </button>
-              )}
               <button
                 className="btn btn-secondary icon-only"
                 onClick={handleRefreshAll}
@@ -1509,56 +1526,70 @@ export function TraeAccountsPage({ platformId = 'trae' }: TraeAccountsPageProps)
               >
                 <RefreshCw size={14} className={refreshingAll ? 'loading-spinner' : ''} />
               </button>
-              <button
-                className="btn btn-secondary icon-only"
-                onClick={togglePrivacyMode}
-                title={
-                  privacyModeEnabled
-                    ? t('privacy.showSensitive', '显示邮箱')
-                    : t('privacy.hideSensitive', '隐藏邮箱')
-                }
-                aria-label={
-                  privacyModeEnabled
-                    ? t('privacy.showSensitive', '显示邮箱')
-                    : t('privacy.hideSensitive', '隐藏邮箱')
-                }
-              >
-                {privacyModeEnabled ? <EyeOff size={14} /> : <Eye size={14} />}
-              </button>
-              <button
-                className="btn btn-secondary icon-only"
-                onClick={() => openAddModal('import')}
-                disabled={importing}
-                title={t('common.shared.import.label', '导入')}
-                aria-label={t('common.shared.import.label', '导入')}
-              >
-                <Download size={14} />
-              </button>
-              <button
-                className="btn btn-secondary export-btn icon-only"
-                onClick={() => void handleExport(filteredIds)}
-                disabled={exporting || filteredIds.length === 0}
-                title={
-                  exportSelectionCount > 0
-                    ? `${t('common.shared.export.title', '导出')} (${exportSelectionCount})`
-                    : t('common.shared.export.title', '导出')
-                }
-                aria-label={
-                  exportSelectionCount > 0
-                    ? `${t('common.shared.export.title', '导出')} (${exportSelectionCount})`
-                    : t('common.shared.export.title', '导出')
-                }
-              >
-                <Upload size={14} />
-              </button>
-              <QuickSettingsPopover type={platformId} />
+              <ResponsiveDisclosure>
+                {isCnPlatform && (
+                  <button
+                    className="btn btn-secondary icon-only"
+                    onClick={() => setShowCheckinModal(true)}
+                    disabled={accounts.length === 0}
+                    title={t('trae.checkin.modalTitle', '每日签到')}
+                    aria-label={t('trae.checkin.modalTitle', '每日签到')}
+                  >
+                    <CalendarCheck size={14} />
+                  </button>
+                )}
+                <button
+                  className="btn btn-secondary icon-only"
+                  onClick={togglePrivacyMode}
+                  title={
+                    privacyModeEnabled
+                      ? t('privacy.showSensitive', '显示邮箱')
+                      : t('privacy.hideSensitive', '隐藏邮箱')
+                  }
+                  aria-label={
+                    privacyModeEnabled
+                      ? t('privacy.showSensitive', '显示邮箱')
+                      : t('privacy.hideSensitive', '隐藏邮箱')
+                  }
+                >
+                  {privacyModeEnabled ? <EyeOff size={14} /> : <Eye size={14} />}
+                </button>
+                <button
+                  className="btn btn-secondary icon-only"
+                  onClick={() => openAddModal('import')}
+                  disabled={importing}
+                  title={t('common.shared.import.label', '导入')}
+                  aria-label={t('common.shared.import.label', '导入')}
+                >
+                  <Download size={14} />
+                </button>
+                <button
+                  className="btn btn-secondary export-btn icon-only"
+                  onClick={() => void handleExport(filteredIds)}
+                  disabled={exporting || filteredIds.length === 0}
+                  title={
+                    exportSelectionCount > 0
+                      ? `${t('common.shared.export.title', '导出')} (${exportSelectionCount})`
+                      : t('common.shared.export.title', '导出')
+                  }
+                  aria-label={
+                    exportSelectionCount > 0
+                      ? `${t('common.shared.export.title', '导出')} (${exportSelectionCount})`
+                      : t('common.shared.export.title', '导出')
+                  }
+                >
+                  <Upload size={14} />
+                </button>
+                <QuickSettingsPopover type={platformId} />
+              </ResponsiveDisclosure>
             </div>
-          </div>
+          </AccountOverviewToolbar>
 
           {(accounts.length > 0 || grouping.groups.length > 0) && (
             <AccountSelectionToolbar
               selectedCount={selected.size}
               allSelected={isAllPaginatedSelected}
+              hasSelectedInScope={paginatedIds.some((id) => selected.has(id))}
               disabled={paginatedIds.length === 0}
               onToggleSelectAll={() => toggleSelectAll(paginatedIds)}
               onClearSelection={() => toggleSelectAll(Array.from(selected))}
@@ -1796,10 +1827,7 @@ export function TraeAccountsPage({ platformId = 'trae' }: TraeAccountsPageProps)
                               })}
                             </p>
                           )}
-                          <button className="btn btn-primary btn-full" onClick={handleOpenOauthUrl}>
-                            <Globe size={16} />
-                            {t('common.shared.oauth.openBrowser', '在浏览器中打开')}
-                          </button>
+                          <ExternalAuthorizationAction platform={platformId} url={oauthUrl} />
                           {oauthSupportsManualCallback && (
                             <div className="oauth-link">
                               <label>{t('common.shared.oauth.manualCallbackLabel', '手动输入回调地址')}</label>

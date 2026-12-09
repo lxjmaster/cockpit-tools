@@ -62,8 +62,10 @@ const SALT: &[u8] = b"saltysalt";
 enum SafeStorageReadMode {
     Default,
     AntigravityOnly,
+    AntigravityIdeOnly,
     CodeBuddyOnly,
     CodeBuddyCnOnly,
+    VscodeExtOnly,
     QoderOnly,
     QoderDesktopOnly,
     QoderCnDesktopOnly,
@@ -506,6 +508,21 @@ fn build_macos_safe_storage_candidates(
     data_root: Option<&Path>,
     mode: SafeStorageReadMode,
 ) -> Vec<(String, Option<String>)> {
+    if matches!(mode, SafeStorageReadMode::AntigravityIdeOnly) {
+        let mut candidates = vec![
+            (
+                "Antigravity IDE Safe Storage".to_string(),
+                Some("Antigravity IDE Key".to_string()),
+            ),
+            ("Antigravity IDE Safe Storage".to_string(), None),
+        ];
+        // Upgraded profiles can still contain ciphertext from before the rename.
+        candidates.extend(build_macos_safe_storage_candidates(
+            data_root,
+            SafeStorageReadMode::AntigravityOnly,
+        ));
+        return candidates;
+    }
     if matches!(mode, SafeStorageReadMode::AntigravityOnly) {
         return deduplicate_candidates(vec![
             (
@@ -561,6 +578,25 @@ fn build_macos_safe_storage_candidates(
                 Some("CodeBuddy CN Safe Storage".to_string()),
             ),
             ("CodeBuddy CN Safe Storage".to_string(), None),
+        ]);
+    }
+
+    if matches!(mode, SafeStorageReadMode::VscodeExtOnly) {
+        // VS Code CodeBuddy 扩展：凭据服务名是 VS Code 自身的 "Code Safe Storage"。
+        return deduplicate_candidates(vec![
+            (
+                "Code Safe Storage".to_string(),
+                Some("Code".to_string()),
+            ),
+            (
+                "Code Safe Storage".to_string(),
+                Some("code".to_string()),
+            ),
+            (
+                "Code Safe Storage".to_string(),
+                Some("Code Safe Storage".to_string()),
+            ),
+            ("Code Safe Storage".to_string(), None),
         ]);
     }
 
@@ -926,7 +962,9 @@ fn run_command_get_trimmed(program: &str, args: &[&str]) -> Option<String> {
 #[cfg(target_os = "linux")]
 fn get_linux_v11_key(mode: SafeStorageReadMode) -> Option<[u8; 16]> {
     let app_names: &[&str] = match mode {
+        SafeStorageReadMode::AntigravityIdeOnly => &["antigravity-ide", "antigravity"],
         SafeStorageReadMode::CodeBuddyOnly => &["CodeBuddy", "codebuddy"],
+        SafeStorageReadMode::VscodeExtOnly => &["Code", "code"],
         SafeStorageReadMode::CodeBuddyCnOnly => &[
             "CodeBuddy CN",
             "codebuddy cn",
@@ -1114,6 +1152,13 @@ fn encrypt_secret_payload_with_mode(
             return encrypt_cbc_prefixed(V11_PREFIX, &key, plaintext);
         }
 
+        // Linux 无可用 keyring 时回退公开常量密钥（PBKDF2("peanuts")），等价于明文。
+        // 明确告警，避免"以为受密钥环保护"。
+        if matches!(mode, SafeStorageReadMode::VscodeExtOnly) {
+            crate::modules::logger::log_warn(
+                "[VS Code Secret] Linux 无可用 keyring，回退硬编码密钥写入（凭据未受密钥环保护）",
+            );
+        }
         return encrypt_cbc_prefixed(V10_PREFIX, &LINUX_V10_KEY, plaintext);
     }
 
@@ -1536,6 +1581,18 @@ pub fn read_antigravity_secret_storage_value(
     )
 }
 
+pub(super) fn decode_antigravity_ide_secret(
+    value: &str,
+    profile_dir: &Path,
+) -> Result<String, String> {
+    decode_secret_storage_value_with_mode_and_cooldown(
+        value,
+        Some(profile_dir),
+        SafeStorageReadMode::AntigravityIdeOnly,
+        true,
+    )
+}
+
 pub fn read_codebuddy_secret_storage_value(
     extension_id: &str,
     key: &str,
@@ -1561,6 +1618,25 @@ pub fn read_codebuddy_cn_secret_storage_value(
         extension_id,
         key,
         SafeStorageReadMode::CodeBuddyCnOnly,
+    )
+}
+
+/// 读取 VS Code 内 CodeBuddy 扩展（tencent-cloud.coding-copilot）的登录 secret。
+///
+/// 与 CodeBuddy CN 桌面 IDE 不同：VSCode 扩展的凭据服务名是 VS Code 自身的
+/// "Code Safe Storage"（macOS）/ "Code"（Linux keyring），key 是
+/// Tencent-Cloud.coding-copilot.new.accessToken。
+pub fn read_vscode_ext_secret_storage_value(
+    extension_id: &str,
+    key: &str,
+    user_data_dir: Option<&str>,
+) -> Result<Option<String>, String> {
+    let data_root = resolve_vscode_data_root(user_data_dir)?;
+    read_secret_storage_value_with_data_root_and_mode(
+        &data_root,
+        extension_id,
+        key,
+        SafeStorageReadMode::VscodeExtOnly,
     )
 }
 
@@ -1983,6 +2059,21 @@ pub fn inject_secret_to_state_db_for_workbuddy(
     )
 }
 
+/// 向 VS Code 内 CodeBuddy 扩展（tencent-cloud.coding-copilot）的 state.vscdb 注入登录 secret。
+/// 与 CodeBuddy CN 桌面 IDE 不同：VSCode 扩展的平台凭据名是 "Code Safe Storage"。
+pub fn inject_secret_to_state_db_for_vscode_ext(
+    db_path: &std::path::Path,
+    db_key: &str,
+    plaintext: &str,
+) -> Result<(), String> {
+    inject_secret_to_state_db_with_mode(
+        db_path,
+        db_key,
+        plaintext,
+        SafeStorageReadMode::VscodeExtOnly,
+    )
+}
+
 fn inject_secret_to_state_db_with_mode(
     db_path: &std::path::Path,
     db_key: &str,
@@ -2100,6 +2191,75 @@ fn write_secret_snapshot(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn antigravity_ide_uses_its_safe_storage_with_a_legacy_fallback() {
+        let candidates =
+            build_macos_safe_storage_candidates(None, SafeStorageReadMode::AntigravityIdeOnly);
+        assert_eq!(candidates[0].0, "Antigravity IDE Safe Storage");
+        assert!(candidates.iter().any(|(service, _)| service == "Antigravity Safe Storage"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn antigravity_ide_reads_an_electron_v10_buffer() {
+        let marker = br#"{"signedIn":true,"email":"ide@example.com"}"#;
+        let ciphertext = encrypt_cbc_prefixed(V10_PREFIX, &LINUX_V10_KEY, marker).unwrap();
+        let buffer = encode_secret_buffer(ciphertext).unwrap();
+        assert_eq!(
+            decode_antigravity_ide_secret(&buffer, Path::new("Antigravity IDE"))
+                .unwrap()
+                .as_bytes(),
+            marker
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn antigravity_ide_reads_dpapi_key_from_the_target_profile() {
+        use windows::core::PCWSTR;
+        use windows::Win32::Security::Cryptography::{CryptProtectData, CRYPTPROTECT_UI_FORBIDDEN};
+
+        let ide = tempfile::Builder::new().prefix("Antigravity IDE ").tempdir().unwrap();
+        let other_profile = tempfile::tempdir().unwrap();
+        let key = [42_u8; 32];
+        let input = CRYPT_INTEGER_BLOB {
+            cbData: key.len() as u32,
+            pbData: key.as_ptr().cast_mut(),
+        };
+        let mut output = CRYPT_INTEGER_BLOB::default();
+        let mut protected_key = b"DPAPI".to_vec();
+        unsafe {
+            CryptProtectData(
+                &input,
+                PCWSTR::null(),
+                None,
+                None,
+                None,
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut output,
+            )
+            .unwrap();
+            protected_key.extend_from_slice(std::slice::from_raw_parts(
+                output.pbData,
+                output.cbData as usize,
+            ));
+            LocalFree(HLOCAL(output.pbData.cast()));
+        }
+        let local_state = serde_json::json!({
+            "os_crypt": { "encrypted_key": general_purpose::STANDARD.encode(protected_key) }
+        });
+        std::fs::write(ide.path().join("Local State"), local_state.to_string()).unwrap();
+        let marker = br#"{"signedIn":true,"email":"ide@example.com"}"#;
+        let buffer = encode_secret_buffer(encrypt_windows_gcm_v10(&key, marker).unwrap()).unwrap();
+
+        assert_eq!(
+            decode_antigravity_ide_secret(&buffer, ide.path()).unwrap().as_bytes(),
+            marker
+        );
+        assert!(decode_antigravity_ide_secret(&buffer, other_profile.path()).is_err());
+    }
 
     #[cfg(target_os = "macos")]
     #[test]

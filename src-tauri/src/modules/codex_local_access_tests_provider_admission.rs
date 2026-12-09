@@ -142,7 +142,7 @@ async fn native_concurrency_permit_enforces_distinct_per_account_limits_and_zero
         test_oauth_account_with_quota("acct-unlimited", 90, 90, Some(true), Some(true));
 
     // acct-one has limit 1: first acquires, second fails immediately.
-    let (idx1, permit1) = super::native_acquire_account_concurrency_permit(
+    let (idx1, permit1, _) = super::native_acquire_account_concurrency_permit(
         &host,
         &collection,
         std::slice::from_ref(&acct_one),
@@ -165,7 +165,7 @@ async fn native_concurrency_permit_enforces_distinct_per_account_limits_and_zero
     let pool = vec![acct_one.clone(), acct_three.clone()];
     let mut three_permits = Vec::new();
     for _ in 0..3 {
-        let (idx, permit) = super::native_acquire_account_concurrency_permit(
+        let (idx, permit, _) = super::native_acquire_account_concurrency_permit(
             &host,
             &collection,
             &pool,
@@ -188,7 +188,7 @@ async fn native_concurrency_permit_enforces_distinct_per_account_limits_and_zero
 
     // acct-unlimited overrides global limit 2 to 0 (unlimited): never blocks even when others are full.
     let mixed_with_unlimited = vec![acct_one.clone(), acct_three.clone(), acct_unlimited.clone()];
-    let (idx_u, permit_u) = super::native_acquire_account_concurrency_permit(
+    let (idx_u, permit_u, _) = super::native_acquire_account_concurrency_permit(
         &host,
         &collection,
         &mixed_with_unlimited,

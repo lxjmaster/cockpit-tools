@@ -30,7 +30,7 @@ const REASONING_EFFORT_MEDIUM: &str = "medium";
 const REASONING_EFFORT_HIGH: &str = "high";
 const REASONING_EFFORT_XHIGH: &str = "xhigh";
 const REASONING_EFFORT_MAX: &str = "max";
-const CODEX_WAKEUP_TEST_CANCELLED_MESSAGE: &str = "Codex 唤醒测试已取消";
+pub(super) const CODEX_WAKEUP_TEST_CANCELLED_MESSAGE: &str = "Codex 唤醒测试已取消";
 const CODEX_WAKEUP_CANCEL_POLL_MS: u64 = 120;
 const GPT_5_6_MODEL_PRESETS_MIGRATION_ID: &str = "add-gpt-5-6-model-presets";
 // 保留旧标记，避免升级或旧快照再次触发已退役模型的添加。
@@ -1872,7 +1872,7 @@ fn build_binary_command(binary: &ResolvedBinary) -> Command {
     } else {
         Command::new(&binary.path)
     };
-    process::apply_managed_proxy_env_to_command(&mut command);
+    process::apply_platform_proxy_env_to_command(&mut command, "codex");
     apply_hidden_window_flags(&mut command);
     command
 }

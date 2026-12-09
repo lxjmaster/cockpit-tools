@@ -7,6 +7,7 @@ import {
   isRetiredArgonSummaryWindow,
   resolveSummaryWindowPeriod,
 } from "../utils/antigravityModels";
+import { resolveEffectiveAntigravityQuota } from "../utils/antigravityQuotaReset";
 import type { Account } from "../types/account";
 import type {
   CodebuddyAccount,
@@ -232,6 +233,7 @@ export type AgQuotaDisplayItem = {
   resetTime: string;
   stale?: boolean;
   blockedByWeekly?: boolean;
+  summaryGroup?: { id: string; name: string };
 };
 
 export type CreditMetrics = {
@@ -553,14 +555,31 @@ export function isAccountNeedsReauth(
 export function getAntigravityQuotaDisplayItems(
   account: Account,
   _displayGroups: DisplayGroup[],
+  { inferLegacyWindows = true } = {},
 ): AgQuotaDisplayItem[] {
-  const models = account.quota?.models || [];
-  const tier = getSubscriptionTier(account.quota);
+  const effectiveQuota = resolveEffectiveAntigravityQuota(
+    account.quota,
+    Date.now(),
+    Boolean(account.disabled),
+  );
+  const models = effectiveQuota?.models || [];
+  const tier = getSubscriptionTier(effectiveQuota);
   const isFree = tier === 'FREE';
-  const stale = account.quota?.quota_summary_stale || undefined;
+  const stale = effectiveQuota?.quota_data_stale || effectiveQuota?.quota_summary_stale || undefined;
   // Model percentages can stand in for legacy records only. A modern summary
   // may omit a window or be unavailable while model data still succeeds.
-  const legacyModels = !stale && account.quota?.quota_summary_updated_at == null ? models : [];
+  const legacyModels = inferLegacyWindows && !stale && effectiveQuota?.quota_summary_updated_at == null
+    ? models
+    : [];
+  const summaryWindows = (effectiveQuota?.quota_summary_groups ?? [])
+    .filter(group => !isRetiredArgonSummaryGroup(group.id))
+    .flatMap(group => group.windows ?? []);
+  function reportedWindow(alias: string, key: string) {
+    const model = models.find(({ name }) => name === alias || name === key);
+    if (model) return model;
+    const window = summaryWindows.find(({ id }) => id === alias || id === key);
+    return window && { ...window, name: window.id, reset_time: window.reset_time ?? '' };
+  }
   const result: AgQuotaDisplayItem[] = [];
   const isSharedGemini = (rawName: string) => {
     const name = rawName.toLowerCase();
@@ -571,22 +590,20 @@ export function getAntigravityQuotaDisplayItems(
   let claudeWeekly: (typeof models)[0] | undefined;
   let gemini5h: (typeof models)[0] | undefined;
   let geminiWeekly: (typeof models)[0] | undefined;
-  const carbonWeekly = models.find(({ name }) =>
-    name === 'carbon:weekly' || name === 'gemini-carbon-wtu-weekly',
-  );
+  const carbonWeekly = reportedWindow('gemini-carbon-wtu-weekly', 'carbon:weekly');
 
   if (isFree) {
     // 免费账号仅有 Weekly 额度，不显示 5h 额度
     claudeWeekly =
-      models.find((m) => m.name === '3p-weekly' || m.name === 'claude:weekly') ||
+      reportedWindow('3p-weekly', 'claude:weekly') ||
       legacyModels.find((m) => m.name.toLowerCase().includes('claude'));
 
     geminiWeekly =
-      models.find((m) => m.name === 'gemini-weekly' || m.name === 'gemini:weekly') ||
+      reportedWindow('gemini-weekly', 'gemini:weekly') ||
       legacyModels.find((m) => isSharedGemini(m.name));
   } else {
     // Claude 5h
-    claude5h = models.find((m) => m.name === '3p-5h' || m.name === 'claude:5h');
+    claude5h = reportedWindow('3p-5h', 'claude:5h');
     if (!claude5h) {
       claude5h = legacyModels.find((m) => {
         const name = m.name.toLowerCase();
@@ -598,7 +615,7 @@ export function getAntigravityQuotaDisplayItems(
     }
 
     // Claude Weekly
-    claudeWeekly = models.find((m) => m.name === '3p-weekly' || m.name === 'claude:weekly');
+    claudeWeekly = reportedWindow('3p-weekly', 'claude:weekly');
     if (!claudeWeekly) {
       claudeWeekly = legacyModels.find((m) => {
         const name = m.name.toLowerCase();
@@ -607,7 +624,7 @@ export function getAntigravityQuotaDisplayItems(
     }
 
     // Gemini 5h
-    gemini5h = models.find((m) => m.name === 'gemini-5h' || m.name === 'gemini:5h');
+    gemini5h = reportedWindow('gemini-5h', 'gemini:5h');
     if (!gemini5h) {
       gemini5h = legacyModels.find((m) => {
         const name = m.name.toLowerCase();
@@ -637,7 +654,7 @@ export function getAntigravityQuotaDisplayItems(
     }
 
     // Gemini Weekly
-    geminiWeekly = models.find((m) => m.name === 'gemini-weekly' || m.name === 'gemini:weekly');
+    geminiWeekly = reportedWindow('gemini-weekly', 'gemini:weekly');
     if (!geminiWeekly) {
       geminiWeekly = legacyModels.find((m) => {
         const name = m.name.toLowerCase();
@@ -703,7 +720,7 @@ export function getAntigravityQuotaDisplayItems(
   }
 
   const emittedKeys = new Set(result.map((item) => item.key.toLowerCase()));
-  for (const group of account.quota?.quota_summary_groups ?? []) {
+  for (const group of effectiveQuota?.quota_summary_groups ?? []) {
     if (isRetiredArgonSummaryGroup(group.id)) {
       continue;
     }
@@ -733,6 +750,7 @@ export function getAntigravityQuotaDisplayItems(
       result.push({
         key: canonicalKey,
         label: periodLabel ? `${group.name} (${periodLabel})` : group.name,
+        summaryGroup: { id: group.id, name: group.name },
         percentage: win.percentage,
         resetTime: win.reset_time || matchingModel?.reset_time || '',
         stale,
@@ -751,12 +769,17 @@ const ANTIGRAVITY_QUOTA_WINDOW_IDS = new Set([
 ]);
 
 export function getAntigravityModelQuotaDisplayItems(account: Account): AgQuotaDisplayItem[] {
+  const effectiveQuota = resolveEffectiveAntigravityQuota(
+    account.quota,
+    Date.now(),
+    Boolean(account.disabled),
+  );
   const summaryWindowIds = new Set(
-    (account.quota?.quota_summary_groups ?? []).flatMap((group) =>
+    (effectiveQuota?.quota_summary_groups ?? []).flatMap((group) =>
       (group.windows ?? []).map((win) => win.id),
     ),
   );
-  return (account.quota?.models ?? [])
+  return (effectiveQuota?.models ?? [])
     .filter(({ name }) =>
       !ANTIGRAVITY_QUOTA_WINDOW_IDS.has(name)
       && !summaryWindowIds.has(name)
@@ -767,6 +790,7 @@ export function getAntigravityModelQuotaDisplayItems(account: Account): AgQuotaD
       label: model.display_name || getAntigravityModelDisplayName(model.name),
       percentage: model.percentage,
       resetTime: model.reset_time,
+      stale: effectiveQuota?.quota_data_stale || undefined,
     }));
 }
 

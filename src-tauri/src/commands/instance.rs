@@ -3,7 +3,7 @@ use rusqlite::Connection;
 use std::path::Path;
 
 use crate::models::{DefaultInstanceSettings, InstanceProfileView};
-use crate::modules;
+use crate::modules::{self, process::AntigravityRestartClient};
 
 const DEFAULT_INSTANCE_ID: &str = "__default__";
 
@@ -198,20 +198,37 @@ pub(crate) mod initialization;
 #[tauri::command]
 pub async fn start_instance(instance_id: String) -> Result<InstanceProfileView, String> {
     modules::process::ensure_antigravity_launch_path_configured()?;
+    let shared = super::system::antigravity_ide_uses_shared_credentials();
+    let shared_switch_permit = shared
+        .then(|| {
+            modules::account::try_begin_antigravity_switch(&modules::account::ANTIGRAVITY_SWITCH_GATE)
+        })
+        .transpose()?
+        .map(std::sync::Arc::new);
 
     if instance_id == DEFAULT_INSTANCE_ID {
-        let default_dir = modules::instance::get_default_user_data_dir()?;
+        let default_dir = if shared {
+            modules::antigravity_paths::ide_user_data_dir()?
+        } else {
+            modules::instance::get_default_user_data_dir()?
+        };
         let default_dir_str = default_dir.to_string_lossy().to_string();
         let default_settings = modules::instance::load_default_settings()?;
         let default_bind_account_id = resolve_default_account_id(&default_settings);
-        let egress_proxy_url = match default_bind_account_id.as_deref() {
-            Some(id) => modules::antigravity_proxy::launch_url(id).await?,
-            None => None,
+        let launch_proxy = match default_bind_account_id.as_deref() {
+            Some(id) => modules::antigravity_proxy::launch_proxy(id).await?,
+            None => modules::antigravity_proxy::LaunchProxy::Follow,
         };
-        let _initialization = if default_bind_account_id.is_some() && !super::system::antigravity_ide_uses_shared_credentials() {
+        let _initialization = if default_bind_account_id.is_some() && !shared {
             prepare_ide_for_start(&instance_id, default_dir.clone(), None, default_settings.last_pid,
-                &default_settings.extra_args, egress_proxy_url.clone()).await?
+                &default_settings.extra_args, launch_proxy.clone()).await?
         } else { None };
+        let extra_args = modules::process::antigravity_restart_args(
+            AntigravityRestartClient::Ide,
+            default_dir_str.clone(),
+            modules::process::parse_extra_args(&default_settings.extra_args),
+        )
+        .await;
         if let Some(pid) =
             modules::process::resolve_antigravity_pid(default_settings.last_pid, None)
         {
@@ -225,13 +242,13 @@ pub async fn start_instance(instance_id: String) -> Result<InstanceProfileView, 
         )?;
         let _ = modules::instance::update_default_pid(None)?;
         if let Some(ref account_id) = default_bind_account_id {
-            inject_instance_account(default_dir.clone(), account_id).await?;
+            inject_instance_account(default_dir.clone(), account_id, shared_switch_permit.clone())
+                .await?;
         }
-        let extra_args = modules::process::parse_extra_args(&default_settings.extra_args);
         let pid = modules::process::start_antigravity_with_args_proxy(
             "",
             &extra_args,
-            egress_proxy_url.as_deref(),
+            &launch_proxy,
         )?;
         let _ = modules::instance::update_default_pid(Some(pid))?;
         let running = modules::process::is_pid_running(pid);
@@ -258,16 +275,22 @@ pub async fn start_instance(instance_id: String) -> Result<InstanceProfileView, 
         .into_iter()
         .find(|item| item.id == instance_id)
         .ok_or("实例不存在")?;
-    let egress_proxy_url = match instance.bind_account_id.as_deref() {
-        Some(id) => modules::antigravity_proxy::launch_url(id).await?,
-        None => None,
+    let launch_proxy = match instance.bind_account_id.as_deref() {
+        Some(id) => modules::antigravity_proxy::launch_proxy(id).await?,
+        None => modules::antigravity_proxy::LaunchProxy::Follow,
     };
-    let _initialization = if instance.bind_account_id.is_some() && !super::system::antigravity_ide_uses_shared_credentials() {
+    let _initialization = if instance.bind_account_id.is_some() && !shared {
         prepare_ide_for_start(&instance_id, std::path::PathBuf::from(&instance.user_data_dir),
             Some(modules::instance::get_default_user_data_dir()?), instance.last_pid,
-            &instance.extra_args, egress_proxy_url.clone()).await?
+            &instance.extra_args, launch_proxy.clone()).await?
     } else { None };
 
+    let extra_args = modules::process::antigravity_restart_args(
+        AntigravityRestartClient::Ide,
+        instance.user_data_dir.clone(),
+        modules::process::parse_extra_args(&instance.extra_args),
+    )
+    .await;
     if let Some(pid) =
         modules::process::resolve_antigravity_pid(instance.last_pid, Some(&instance.user_data_dir))
     {
@@ -282,15 +305,18 @@ pub async fn start_instance(instance_id: String) -> Result<InstanceProfileView, 
     let _ = modules::instance::update_instance_pid(&instance.id, None)?;
 
     if let Some(ref account_id) = instance.bind_account_id {
-        inject_instance_account(std::path::PathBuf::from(&instance.user_data_dir), account_id)
-            .await?;
+        inject_instance_account(
+            std::path::PathBuf::from(&instance.user_data_dir),
+            account_id,
+            shared_switch_permit.clone(),
+        )
+        .await?;
     }
 
-    let extra_args = modules::process::parse_extra_args(&instance.extra_args);
     let pid = modules::process::start_antigravity_with_args_proxy(
         &instance.user_data_dir,
         &extra_args,
-        egress_proxy_url.as_deref(),
+        &launch_proxy,
     )?;
     let updated = modules::instance::update_instance_after_start(&instance.id, pid)?;
     let running = modules::process::is_pid_running(pid);
@@ -308,7 +334,7 @@ async fn prepare_ide_for_start(
     copy_source: Option<std::path::PathBuf>,
     last_pid: Option<u32>,
     raw_args: &str,
-    egress_proxy_url: Option<String>,
+    launch_proxy: modules::antigravity_proxy::LaunchProxy,
 ) -> Result<Option<modules::client_initialization::StartupProgress>, String> {
     let args = modules::process::parse_extra_args(raw_args);
     let directory = (id != DEFAULT_INSTANCE_ID).then(|| root.to_string_lossy().into_owned());
@@ -322,7 +348,7 @@ async fn prepare_ide_for_start(
         move || {
             if modules::process::resolve_antigravity_pid(last_pid, directory.as_deref()).is_none() {
                 modules::process::start_antigravity_with_args_proxy(
-                    directory.as_deref().unwrap_or(""), &args, egress_proxy_url.as_deref(),
+                    directory.as_deref().unwrap_or(""), &args, &launch_proxy,
                 )?;
             }
             Ok(())
@@ -333,11 +359,14 @@ async fn prepare_ide_for_start(
 async fn inject_instance_account(
     profile_dir: std::path::PathBuf,
     account_id: &str,
+    shared_switch_permit: Option<std::sync::Arc<tokio::sync::OwnedSemaphorePermit>>,
 ) -> Result<(), String> {
     let account = modules::prepare_account_for_injection(account_id).await?;
     tokio::task::spawn_blocking(move || {
-        if super::system::antigravity_ide_uses_shared_credentials() {
-            modules::antigravity_credential::write_antigravity_system_credential(&account)
+        if let Some(_permit) = shared_switch_permit {
+            modules::antigravity_shared_switch::sync_ide_profile(Some(&profile_dir), &account, || {
+                modules::antigravity_credential::write_antigravity_system_credential(&account)
+            })
         } else {
             modules::instance::inject_account_to_profile_with_account(&profile_dir, &account)
         }

@@ -842,9 +842,13 @@ async fn stop_default_codex_runtime_before_auth_commit(
 /// 列出所有 Codex 账号
 #[tauri::command]
 pub async fn list_codex_accounts() -> Result<Vec<CodexAccount>, String> {
-    tauri::async_runtime::spawn_blocking(codex_account::list_accounts_checked)
-        .await
-        .map_err(|error| format!("读取 Codex 账号后台任务失败: {}", error))?
+    tauri::async_runtime::spawn_blocking(|| {
+        let mut accounts = codex_account::list_accounts_checked()?;
+        accounts.retain(|account| !codex_account::is_chatgpt_plan_account(account));
+        Ok(accounts)
+    })
+    .await
+    .map_err(|error| format!("读取 Codex 账号后台任务失败: {}", error))?
 }
 
 /// 获取当前激活的 Codex 账号
@@ -1113,6 +1117,18 @@ pub async fn get_codex_api_service_app_speed_config() -> Result<CodexAppSpeedCon
         .await.map_err(|error| error.to_string())?
 }
 
+fn should_sync_default_profile_speed_for_api_service(
+    bind_account_id: Option<&str>,
+    default_codex_dir: &std::path::Path,
+) -> bool {
+    if bind_account_id == Some(crate::modules::codex_instance::CODEX_API_SERVICE_BIND_ACCOUNT_ID) {
+        return true;
+    }
+    std::fs::read_to_string(default_codex_dir.join("config.toml"))
+        .ok()
+        .is_some_and(|text| codex_local_access::is_cockpit_managed_local_access_config(&text))
+}
+
 #[tauri::command]
 pub async fn save_codex_api_service_app_speed(
     speed: CodexAppSpeed,
@@ -1125,7 +1141,11 @@ pub async fn save_codex_api_service_app_speed(
         let saved = codex_speed::save_api_service_app_speed(speed.clone())?;
         let bind_id = crate::modules::codex_instance::CODEX_API_SERVICE_BIND_ACCOUNT_ID;
         let settings = crate::modules::codex_instance::load_default_settings()?;
-        if settings.bind_account_id.as_deref() == Some(bind_id) {
+        let default_codex_dir = codex_account::get_codex_home();
+        if should_sync_default_profile_speed_for_api_service(
+            settings.bind_account_id.as_deref(),
+            &default_codex_dir,
+        ) {
             codex_speed::write_official_app_speed(speed.clone())?;
             crate::modules::codex_instance::update_default_app_speed(speed.clone())?;
         }
@@ -1433,6 +1453,9 @@ async fn switch_codex_account_internal(
     }
     let mut selected_desktop_thread = None;
     let selected_desktop_thread_out = &mut selected_desktop_thread;
+    let repair_capture_profile = (launch_after_switch
+        && default_settings.launch_mode == crate::models::InstanceLaunchMode::App)
+        .then(|| codex_home.clone());
     let before_commit = move || {
         let step_app = step_app.clone();
         let step_account_id = step_account_id.clone();
@@ -1440,6 +1463,22 @@ async fn switch_codex_account_internal(
             let resume_selection = crate::modules::codex_app_injection::capture_before_desktop_stop(
                 crate::commands::codex_instance::DEFAULT_INSTANCE_ID,
             ).await;
+            if automatic.is_none() {
+                if let Some(profile) = repair_capture_profile {
+                    let thread = match resume_selection.flatten() {
+                        Some(thread) => Some(thread),
+                        None => crate::modules::codex_app_injection::capture_desktop_thread_for_guardian_repair(
+                            crate::commands::codex_instance::DEFAULT_INSTANCE_ID, profile,
+                        ).await,
+                    };
+                    *selected_desktop_thread_out = thread.map(|thread| {
+                        crate::commands::codex_instance::SwitchDesktopSelection {
+                            thread: Some(thread),
+                            automatic_anchor: None,
+                        }
+                    });
+                }
+            }
             if let Some(selection) = automatic.as_ref() {
                 if launch_after_switch {
                     let thread = match resume_selection {
@@ -1455,7 +1494,10 @@ async fn switch_codex_account_internal(
                     } else {
                         None
                     };
-                    *selected_desktop_thread_out = Some((thread, anchor));
+                    *selected_desktop_thread_out = Some(crate::commands::codex_instance::SwitchDesktopSelection {
+                        thread,
+                        automatic_anchor: Some(anchor),
+                    });
                 }
                 if !default_runtime_allows_auto_switch().await {
                     return Err(CODEX_AUTO_SWITCH_WAITING_FOR_IDLE.to_string());
@@ -2316,11 +2358,6 @@ pub async fn get_codex_reset_credits(
 }
 
 #[tauri::command]
-pub async fn consume_codex_reset_credit(account_id: String) -> Result<(), String> {
-    codex_quota::consume_reset_credit(&account_id).await
-}
-
-#[tauri::command]
 pub async fn refresh_codex_subscription_info(
     app: AppHandle,
     account_id: String,
@@ -2542,6 +2579,13 @@ pub async fn codex_oauth_open_incognito_browser(auth_url: String) -> Result<(), 
             logger::log_warn(&format!("Codex private browser worker failed: {error}"));
             "CODEX_PRIVATE_BROWSER_LAUNCH_FAILED".to_string()
         })?
+}
+
+#[tauri::command]
+pub(crate) async fn codex_oauth_open_browser(login_id: String, browser_id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || codex_oauth::open_oauth_browser(&login_id, &browser_id))
+        .await
+        .map_err(|_| "AUTHORIZATION_BROWSER_OPEN_FAILED")?
 }
 
 /// OAuth：浏览器授权完成后按 loginId 完成登录
@@ -2787,16 +2831,17 @@ pub fn add_codex_account_from_grok(
 }
 
 #[tauri::command]
-pub fn add_codex_account_from_workbuddy(
+pub async fn add_codex_account_from_workbuddy(
     workbuddy_account_id: String,
     account_name: Option<String>,
 ) -> Result<CodexAccount, String> {
-    let account = codex_account::upsert_workbuddy_provider_account(
-        &workbuddy_account_id,
-        account_name,
-    )?;
-    codex_account::load_account(&account.id)
-        .ok_or_else(|| "账号保存后无法读取".to_string())
+    let account = tokio::task::spawn_blocking(move || {
+        codex_account::upsert_workbuddy_provider_account(&workbuddy_account_id, account_name)
+    })
+    .await
+    .map_err(|_| "WORKBUDDY_MODEL_CATALOG_ACCOUNT_UNAVAILABLE")??;
+    crate::modules::codex_workbuddy_models::schedule_after_link(account.id.clone());
+    Ok(account)
 }
 
 #[tauri::command]
@@ -3281,7 +3326,3 @@ pub async fn restore_codex_workbuddy_delegate_profile(profile_id: String) -> Res
 }
 
 // ─── Codex 账号分组持久化 ────────────────────────────────────────────
-
-#[cfg(test)]
-#[path = "codex_quota_future_tests.rs"]
-mod codex_quota_future_tests;

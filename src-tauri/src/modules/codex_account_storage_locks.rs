@@ -25,13 +25,6 @@ fn migrate_codex_data_if_needed(new_data_dir: &PathBuf) {
     {
         return;
     }
-    #[cfg(test)]
-    if std::env::var_os("COCKPIT_TOOLS_TEST_DATA_DIR").is_some()
-        || std::env::var_os("COCKPIT_TEST_DATA_DIR").is_some()
-        || std::env::var_os("COCKPIT_TOOLS_DATA_DIR").is_some()
-    {
-        return;
-    }
     let old_dir = get_old_codex_data_dir();
     if !old_dir.exists() {
         return;
@@ -138,9 +131,6 @@ pub(crate) fn account_storage_status(
     let data_dir = match override_dir {
         Some(path) => PathBuf::from(path),
         None => {
-            #[cfg(test)]
-            let path = crate::modules::test_support::fallback_data_dir();
-            #[cfg(not(test))]
             let path = account::resolve_data_dir()?;
             path
         }
@@ -439,12 +429,7 @@ fn codex_profile_mutation_lock_root() -> PathBuf {
     // Unit tests intentionally change HOME to isolate account stores and run in parallel.
     // Keep the cross-process profile lease on one stable test root; production continues to
     // share ~/.codex between dev and installed Cockpit environments.
-    #[cfg(test)]
-    {
-        return std::env::temp_dir().join("cockpit-profile-mutation-lock-root");
-    }
 
-    #[cfg(not(test))]
     {
         dirs::home_dir()
             .map(|home| home.join(".codex"))
@@ -452,7 +437,7 @@ fn codex_profile_mutation_lock_root() -> PathBuf {
     }
 }
 
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(test, target_os = "windows"))]
 fn direct_codex_profile_lock_path(
     path: &Path,
     configured_home: &Path,

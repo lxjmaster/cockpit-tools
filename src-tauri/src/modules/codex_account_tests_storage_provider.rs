@@ -962,7 +962,7 @@ X-Custom = "keep-me"
             true,
             false,
             "responses",
-        )
+         true)
         .expect("write config");
 
         let content = fs::read_to_string(&config_path).expect("read config");
@@ -1065,7 +1065,7 @@ X-Custom = "keep-me"
             true,
             false,
             "responses",
-        )
+         true)
         .expect("write config");
 
         let content = fs::read_to_string(base_dir.join("config.toml")).expect("read config");
@@ -1102,7 +1102,7 @@ http_headers = { "x-openai-actor-authorization" = "legacy", "X-Custom" = "keep-m
             false,
             true,
             "responses",
-        )
+         true)
         .expect("write config");
 
         let content = fs::read_to_string(&config_path).expect("read config");
@@ -1228,7 +1228,7 @@ supports_websockets = false
             true,
             false,
             "responses",
-        )
+         true)
         .expect("write config");
 
         let content = fs::read_to_string(base_dir.join("config.toml")).expect("read config");
@@ -1401,7 +1401,7 @@ supports_websockets = false
             false,
             true,
             "responses",
-        )
+         true)
         .expect("write config");
 
         let content = fs::read_to_string(base_dir.join("config.toml")).expect("read config");

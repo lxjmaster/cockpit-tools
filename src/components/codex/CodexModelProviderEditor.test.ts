@@ -1,10 +1,11 @@
+import { findCodexModelProviderAccountIds, findCodexModelProviderForAccount } from '../../services/codexModelProviderService';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
 import { resolveCodexModelProviderForApiKey } from '../../utils/codexModelProviderKeyConfig';
-import { buildCodexModelProviderAccountSnapshot, findCodexAccountsReferencingModelProvider, resolveCodexModelProviderForAccount } from '../../utils/codexModelProviderAccountSync';
+import { buildCodexModelProviderAccountSnapshot, resolveCodexModelProviderForAccount } from '../../utils/codexModelProviderAccountSync';
 import { contextWindowDraftsFromRecord, parseContextWindowDrafts } from '../../utils/codexModelContextWindows';
 import { buildProviderModelVisionCapabilities } from '../../utils/codexModelProviderVision';
 import { resolveCodexApiProviderPresetId, resolveOllamaLocalPlaceholderKey } from '../../utils/codexProviderPresets';
@@ -38,7 +39,7 @@ function harness() {
   let failSync = false, failWrite = false;
   const state: Record<string, any> = {
     useCallback: (value: any) => value, accounts, providers: [provider], currentEditingProvider: provider,
-    resolveCodexModelProviderForApiKey, buildCodexModelProviderAccountSnapshot, findCodexAccountsReferencingModelProvider, resolveCodexModelProviderForAccount,
+    resolveCodexModelProviderForApiKey, buildCodexModelProviderAccountSnapshot, findCodexModelProviderAccountIds, findCodexModelProviderForAccount, resolveCodexModelProviderForAccount,
     contextWindowDraftsFromRecord, parseContextWindowDrafts, buildProviderModelVisionCapabilities,
     resolveCodexApiProviderPresetId, resolveOllamaLocalPlaceholderKey, isValidProviderApiKeyUrl, resolveCodexProviderCapabilityProfile,
     isOpenAIOfficialUsageUrl, parseCustomProviderUsage,
@@ -52,7 +53,7 @@ function harness() {
     setSelectedPresetId() {}, setSelectedSponsorTemplateId() {},
     setAccountEditor(value: any) { state.accountEditor = typeof value === 'function' ? value(state.accountEditor) : value; },
     setEditorModelKeyId(value: any) { state.editorModelKeyId = value; },
-    setForm(value: any) { state.form = typeof value === 'function' ? value(state.form) : value; },
+    setForm(value: any) { state.form = typeof value === 'function' ? value(state.form) : value; state.currentEditingProvider = state.providers.find((p: any) => p.id === state.form.providerId); },
     setProviders(value: any) { state.providers = typeof value === 'function' ? value(state.providers) : value; state.currentEditingProvider = state.providers.find((p: any) => p.id === state.form.providerId); },
     async updateCodexModelProvider(_id: string, patch: any) {
       if (failWrite) throw new Error('disk full');

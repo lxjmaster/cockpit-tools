@@ -2,7 +2,8 @@ use anyhow::{anyhow, Context};
 use clap::Subcommand;
 use cockpit_core::modules::{
     automation_protocol::{
-        AccountPlatform, Operation, Outcome, Reply, Request, REQUEST_TYPE, RESPONSE_TYPE, VERSION,
+        AccountPlatform, Operation, Outcome, Reply, Request, CODEBUDDY_CN_CLI_TARGET, REQUEST_TYPE,
+        RESPONSE_TYPE, VERSION,
     },
     config, i18n,
 };
@@ -16,19 +17,27 @@ use tokio_tungstenite::{connect_async, tungstenite::Message};
 #[derive(Subcommand)]
 pub enum AccountCommand {
     Platforms,
+    /// List saved accounts, including cached credits for codebuddy_cn and codebuddy_cn_cli
     List {
         platform: String,
     },
+    /// Show quota for one account, optionally refreshing it first
     Quota {
         platform: String,
         account_id: String,
         #[arg(long)]
         refresh: bool,
     },
+    /// Switch a desktop client account or use codebuddy_cn_cli to launch a CLI session
     Switch {
         platform: String,
         account_id: String,
+        /// Also start the selected client's desktop app or CLI session
+        #[arg(long)]
+        launch: bool,
     },
+    /// Show the bound account and runtime state of the default Codex instance
+    CodexStatus,
 }
 
 #[derive(Subcommand)]
@@ -44,6 +53,51 @@ pub enum ApiServiceCommand {
     },
 }
 
+#[derive(Subcommand)]
+pub enum T3CodeCommand {
+    /// List local T3 Code instances and whether they are running
+    Instances,
+    /// List providers, bindings and eligible accounts with their saved quota windows
+    Providers {
+        #[arg(long)]
+        instance: Option<String>,
+        #[arg(long)]
+        driver: Option<String>,
+    },
+    /// Change a provider account. With no --provider, select the provider's default account
+    Switch {
+        driver: String,
+        account_id: String,
+        #[arg(long)]
+        instance: Option<String>,
+        #[arg(long)]
+        provider: Option<String>,
+    },
+}
+
+impl From<T3CodeCommand> for Operation {
+    fn from(command: T3CodeCommand) -> Self {
+        match command {
+            T3CodeCommand::Instances => Self::T3CodeInstances,
+            T3CodeCommand::Providers { instance, driver } => Self::T3CodeProviders {
+                t3_instance_id: instance,
+                driver,
+            },
+            T3CodeCommand::Switch {
+                driver,
+                account_id,
+                instance,
+                provider,
+            } => Self::T3CodeSwitchProvider {
+                t3_instance_id: instance,
+                driver,
+                provider_instance_id: provider,
+                account_id,
+            },
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct ServerStatus {
     ws_port: u16,
@@ -51,6 +105,12 @@ struct ServerStatus {
     auth_token: String,
     #[serde(default)]
     automation_version: u32,
+    #[serde(default)]
+    automation_switch_targets: Vec<String>,
+    #[serde(default)]
+    automation_query_targets: Vec<String>,
+    #[serde(default)]
+    automation_features: Vec<String>,
 }
 
 fn message(key: &str) -> String {
@@ -58,32 +118,79 @@ fn message(key: &str) -> String {
     i18n::translate(&locale, key, &[])
 }
 
-fn parse_platform(value: &str) -> anyhow::Result<AccountPlatform> {
+#[derive(Debug)]
+pub(crate) struct RequestError {
+    pub(crate) code: &'static str,
+    detail: anyhow::Error,
+}
+
+impl RequestError {
+    fn new(code: &'static str, detail: anyhow::Error) -> Self {
+        Self { code, detail }
+    }
+}
+
+impl std::fmt::Display for RequestError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.detail.fmt(formatter)
+    }
+}
+
+impl std::error::Error for RequestError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.detail.as_ref())
+    }
+}
+
+fn parse_platform(value: &str) -> Result<AccountPlatform, RequestError> {
     AccountPlatform::ALL
         .iter()
         .copied()
         .find(|platform| platform.as_str() == value)
         .ok_or_else(|| {
-            anyhow!(
-                "{} ({})",
-                message("common.automation.invalidPlatform"),
-                value
+            RequestError::new(
+                "invalid_platform",
+                anyhow!(
+                    "{} ({})",
+                    message("common.automation.invalidPlatform"),
+                    value
+                ),
             )
         })
 }
 
 pub async fn run_account(command: AccountCommand, json: bool) -> anyhow::Result<()> {
+    print_outcome(
+        call_account(command).await.map_err(|error| error.detail)?,
+        json,
+    )
+}
+
+pub(crate) async fn call_account(command: AccountCommand) -> Result<Outcome, RequestError> {
     let command = match command {
         AccountCommand::Platforms => {
             let platforms: Vec<_> = AccountPlatform::ALL
                 .iter()
                 .map(|platform| platform.as_str())
+                .chain(std::iter::once(CODEBUDDY_CN_CLI_TARGET))
                 .collect();
-            print_data(serde_json::to_value(platforms)?, json)?;
-            return Ok(());
+            return Ok(Outcome::Ok {
+                data: serde_json::json!(platforms),
+            });
+        }
+        AccountCommand::List { platform } if platform == CODEBUDDY_CN_CLI_TARGET => {
+            Operation::ListCodebuddyCnCli
         }
         AccountCommand::List { platform } => Operation::List {
             platform: parse_platform(&platform)?,
+        },
+        AccountCommand::Quota {
+            platform,
+            account_id,
+            refresh,
+        } if platform == CODEBUDDY_CN_CLI_TARGET => Operation::CodebuddyCnCliQuota {
+            account_id,
+            refresh,
         },
         AccountCommand::Quota {
             platform,
@@ -97,24 +204,52 @@ pub async fn run_account(command: AccountCommand, json: bool) -> anyhow::Result<
         AccountCommand::Switch {
             platform,
             account_id,
+            ..
+        } if platform == CODEBUDDY_CN_CLI_TARGET => Operation::LaunchCodebuddyCnCli { account_id },
+        AccountCommand::Switch {
+            platform,
+            account_id,
+            launch: true,
+        } => Operation::SwitchAndStart {
+            platform: parse_platform(&platform)?,
+            account_id,
+        },
+        AccountCommand::Switch {
+            platform,
+            account_id,
+            launch: false,
         } => Operation::Switch {
             platform: parse_platform(&platform)?,
             account_id,
         },
+        AccountCommand::CodexStatus => Operation::CodexDefaultStatus,
     };
-    run(command, json).await
+    call(command).await
 }
 
 pub async fn run_api_service(command: ApiServiceCommand, json: bool) -> anyhow::Result<()> {
+    print_outcome(
+        call_api_service(command)
+            .await
+            .map_err(|error| error.detail)?,
+        json,
+    )
+}
+
+pub(crate) async fn call_api_service(command: ApiServiceCommand) -> Result<Outcome, RequestError> {
     let command = match command {
         ApiServiceCommand::Members => Operation::ApiMembers,
         ApiServiceCommand::Add { account_ids } => Operation::ApiAdd { account_ids },
         ApiServiceCommand::Remove { account_ids } => Operation::ApiRemove { account_ids },
     };
-    run(command, json).await
+    call(command).await
 }
 
-fn print_data(data: Value, json: bool) -> anyhow::Result<()> {
+fn print_outcome(outcome: Outcome, json: bool) -> anyhow::Result<()> {
+    let data = match outcome {
+        Outcome::Ok { data } => data,
+        Outcome::Error { code, message } => return Err(anyhow!("{code}: {message}")),
+    };
     let output = if json {
         serde_json::to_string(&data)?
     } else {
@@ -124,37 +259,85 @@ fn print_data(data: Value, json: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn run(command: Operation, json_output: bool) -> anyhow::Result<()> {
-    let status_path = config::get_server_status_path().map_err(anyhow::Error::msg)?;
-    let status =
-        std::fs::read(status_path).with_context(|| message("common.automation.hostUnavailable"))?;
-    let server: ServerStatus = serde_json::from_slice(&status)
-        .with_context(|| message("common.automation.hostUnavailable"))?;
-
-    match request(server, command).await? {
-        Outcome::Ok { data } => print_data(data, json_output),
-        Outcome::Error { code, message } => Err(anyhow!("{code}: {message}")),
-    }
+pub(super) async fn run_operation(command: Operation, json: bool) -> anyhow::Result<()> {
+    print_outcome(call(command).await.map_err(|error| error.detail)?, json)
 }
 
-async fn request(server: ServerStatus, command: Operation) -> anyhow::Result<Outcome> {
+pub(super) async fn call(command: Operation) -> Result<Outcome, RequestError> {
+    let host_unavailable = |error: anyhow::Error| RequestError::new("host_unavailable", error);
+    let server = tokio::task::spawn_blocking(|| {
+        let status_path = config::get_server_status_path().map_err(anyhow::Error::msg)?;
+        let status = std::fs::read(status_path)
+            .with_context(|| message("common.automation.hostUnavailable"))?;
+        serde_json::from_slice(&status)
+            .with_context(|| message("common.automation.hostUnavailable"))
+    })
+    .await
+    .map_err(|error| host_unavailable(error.into()))?
+    .map_err(host_unavailable)?;
+    request(server, command).await
+}
+
+async fn request(server: ServerStatus, command: Operation) -> Result<Outcome, RequestError> {
     if server.automation_version != VERSION {
-        return Err(anyhow!(
-            "version_mismatch: {}",
-            message("common.automation.versionMismatch")
+        return Err(RequestError::new(
+            "version_mismatch",
+            anyhow!(
+                "version_mismatch: {}",
+                message("common.automation.versionMismatch")
+            ),
         ));
     }
     if server.auth_token.is_empty() {
-        return Err(anyhow!(
-            "unauthorized: {}",
-            message("common.automation.unauthorized")
+        return Err(RequestError::new(
+            "unauthorized",
+            anyhow!(
+                "unauthorized: {}",
+                message("common.automation.unauthorized")
+            ),
         ));
+    }
+    if command.required_feature().is_some_and(|feature| {
+        !server
+            .automation_features
+            .iter()
+            .any(|supported| supported == feature)
+    }) {
+        return Err(RequestError::new(
+            "unsupported_host_feature",
+            anyhow!(
+                "unsupported_host_feature: {}",
+                message("common.automation.hostFeatureUnavailable")
+            ),
+        ));
+    }
+    let requirement = match &command {
+        Operation::ListCodebuddyCnCli | Operation::CodebuddyCnCliQuota { .. } => {
+            Some((&server.automation_query_targets, "unsupported_query_target"))
+        }
+        Operation::LaunchCodebuddyCnCli { .. } => Some((
+            &server.automation_switch_targets,
+            "unsupported_switch_target",
+        )),
+        _ => None,
+    };
+    if let Some((targets, error_code)) = requirement {
+        if !targets
+            .iter()
+            .any(|target| target == CODEBUDDY_CN_CLI_TARGET)
+        {
+            return Err(RequestError::new(error_code, anyhow!(
+                "{error_code} ({CODEBUDDY_CN_CLI_TARGET}): Update the Cockpit Tools desktop app and try again."
+            )));
+        }
     }
     let url = format!("ws://127.0.0.1:{}", server.ws_port);
     let (mut socket, _) = timeout(Duration::from_secs(5), connect_async(url))
         .await
-        .context("AUTOMATION_CONNECT_TIMEOUT")?
-        .with_context(|| message("common.automation.hostUnavailable"))?;
+        .context("AUTOMATION_CONNECT_TIMEOUT")
+        .map_err(|error| RequestError::new("connect_timeout", error))?
+        .with_context(|| message("common.automation.hostUnavailable"))
+        .map_err(|error| RequestError::new("host_unavailable", error))?;
     let request_id = uuid::Uuid::new_v4().to_string();
     let request = Request {
         version: VERSION,
@@ -165,23 +348,37 @@ async fn request(server: ServerStatus, command: Operation) -> anyhow::Result<Out
     let request = json!({ "type": REQUEST_TYPE, "payload": request }).to_string();
 
     timeout(Duration::from_secs(120), async {
-        socket.send(Message::Text(request.into())).await?;
+        socket
+            .send(Message::Text(request.into()))
+            .await
+            .map_err(|error| RequestError::new("disconnected", error.into()))?;
         while let Some(message) = socket.next().await {
-            let Message::Text(text) = message? else {
+            let Message::Text(text) =
+                message.map_err(|error| RequestError::new("disconnected", error.into()))?
+            else {
                 continue;
             };
-            let event: Value = serde_json::from_str(&text)?;
+            let event: Value = serde_json::from_str(&text)
+                .map_err(|error| RequestError::new("invalid_response", error.into()))?;
             if event["type"] != RESPONSE_TYPE || event["payload"]["requestId"] != request_id {
                 continue;
             }
-            let reply: Reply = serde_json::from_value(event["payload"].clone())?;
+            let reply: Reply = serde_json::from_value(event["payload"].clone())
+                .map_err(|error| RequestError::new("invalid_response", error.into()))?;
             if reply.version != VERSION {
-                return Err(anyhow!("AUTOMATION_VERSION_MISMATCH"));
+                return Err(RequestError::new(
+                    "version_mismatch",
+                    anyhow!("AUTOMATION_VERSION_MISMATCH"),
+                ));
             }
             return Ok(reply.outcome);
         }
-        Err(anyhow!("AUTOMATION_DISCONNECTED"))
+        Err(RequestError::new(
+            "disconnected",
+            anyhow!("AUTOMATION_DISCONNECTED"),
+        ))
     })
     .await
-    .with_context(|| message("common.automation.responseTimeout"))?
+    .with_context(|| message("common.automation.responseTimeout"))
+    .map_err(|error| RequestError::new("response_timeout", error))?
 }

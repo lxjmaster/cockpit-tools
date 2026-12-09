@@ -1360,13 +1360,6 @@ fn prepare_gateway_request_with_default_service_tier(
     ))
 }
 
-#[cfg(test)]
-fn prepare_gateway_request(
-    request: ParsedRequest,
-) -> Result<(ParsedRequest, GatewayResponseAdapter), String> {
-    prepare_gateway_request_with_default_service_tier(request, None)
-}
-
 fn response_payload_root(value: &Value) -> &Value {
     value
         .get("response")
@@ -1952,4 +1945,11 @@ fn build_chat_completion_stream_body(
     let (tail, _) = transformer.finish();
     stream_body.extend_from_slice(&tail);
     String::from_utf8(stream_body).unwrap_or_default()
+}
+
+#[cfg(test)]
+fn prepare_gateway_request(
+    request: ParsedRequest,
+) -> Result<(ParsedRequest, GatewayResponseAdapter), String> {
+    prepare_gateway_request_with_default_service_tier(request, None)
 }

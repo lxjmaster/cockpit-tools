@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Cockpit Tools",
-  "version": "1.5.5",
+  "version": "1.5.9",
   "identifier": "com.jlcodes.cockpit-tools",
   "build": {
     "beforeDevCommand": "node scripts/prepare-tauri.cjs && npm run dev",
@@ -92,11 +92,13 @@
       "../src/assets/icons/trae-work.png": "native-menu-icons/trae-work.png",
       "../src/assets/icons/windsurf.svg": "native-menu-icons/windsurf.svg",
       "../src/assets/icons/workbuddy.png": "native-menu-icons/workbuddy.png",
+      "../src/assets/icons/gemini-app.png": "native-menu-icons/gemini-app.png",
       "../src/assets/icons/zed.png": "native-menu-icons/zed.png",
       "../src/assets/icons/zcode.png": "native-menu-icons/zcode.png",
       "../resources/codex/LICENSE.CLIProxyAPI": "licenses/CLIProxyAPI.txt",
       "../resources/licenses/WorkBuddy-Switch-Next.txt": "licenses/WorkBuddy-Switch-Next.txt",
       "../resources/licenses/dnd-kit.txt": "licenses/dnd-kit.txt",
+      "../resources/licenses/OverlayScrollbars.txt": "licenses/OverlayScrollbars.txt",
       "../resources/licenses/Primer-Octicons.txt": "licenses/Primer-Octicons.txt"
     },
     "macOS": {

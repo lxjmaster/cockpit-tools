@@ -7,6 +7,7 @@
     "standaloneAcpAccountChanged": "La cuenta activa cambió. Selecciona de nuevo la cuenta que quieres sincronizar.",
     "standaloneAcpRelativeHome": "Configura GEMINI_HOME con una ruta absoluta.",
     "desktopLanguage": "Idioma de la interfaz",
+    "desktopLanguageTooltip": "Cambia localmente el idioma de la aplicación de escritorio sin enviar solicitudes a Google.",
     "desktopLanguageEnglish": "Inglés",
     "desktopLayout": "Diseño de interfaz",
     "desktopLayoutEngineering": "Ingeniería de software",
@@ -17,8 +18,15 @@
     "desktopPermissionAuto": "Automático",
     "desktopPermissionTurbo": "Totalmente automático",
     "desktopQuotaCapsule": "Indicador de cuota",
+    "desktopQuotaCapsuleRecommended": "Recomendado",
+    "desktopQuotaCapsuleTooltip": "Actualiza automáticamente la cuota dentro de Cockpit leyendo el estado de la aplicación Antigravity activa sin depender de la actualización automática de Cockpit. También funciona cuando «Actualización automática de cuota» está desactivada.",
+    "desktopQuotaCapsuleEnabledTooltip": "Solo funciona cuando Antigravity se inicia mediante Cockpit Tools.",
     "restoreDesktopDefaults": "Restaurar valores del cliente",
     "desktopSettingsHint": "El diseño y los permisos locales se aplican al iniciar Antigravity desde Cockpit Tools.",
+    "showCommonSettings": "Mostrar ajustes comunes",
+    "showCommonSettingsHint": "Muestra el idioma, el diseño, los permisos y el indicador de cuota en el resumen de cuentas.",
+    "hideCommonSettings": "Cerrar ajustes comunes",
+    "hideCommonSettingsConfirm": "Los ajustes comunes se ocultarán del resumen de cuentas. Para volver a verlos, activa «Mostrar ajustes comunes» en los ajustes rápidos de la esquina superior derecha.",
     "desktopLanguageChinese": "Chino simplificado",
     "initializeTitle": "Antigravity IDE requiere inicialización",
     "initializeThenSwitch": "Abre el IDE una vez para poder cambiar de cuenta.",
@@ -150,6 +158,10 @@
     "effort": "Razonamiento",
     "concurrency": "Tareas paralelas",
     "prompt": "Instrucción",
+    "pinPrompt": "Fijar pregunta personalizada",
+    "replacePinnedPrompt": "Reemplazar la pregunta fijada",
+    "unpinPrompt": "Desfijar pregunta",
+    "savePromptFailed": "No se pudo guardar la pregunta personalizada. Inténtalo de nuevo.",
     "accounts": "Cuentas de prueba",
     "accountHelp": "Las pruebas envían instrucciones y consumen la cuota de cada cuenta. Se excluyen las cuentas con clave API o solo sesión web.",
     "emptyAccounts": "Sin cuentas aptas",
@@ -213,13 +225,32 @@
     "providerEmpty": "No hay proveedores coincidentes",
     "providerClear": "Borrar selección"
   },
+  "proxyManagement": {
+    "subtitle": "Gestiona los proxies compartidos, la ruta predeterminada y las asignaciones de cuentas.",
+    "defaultProxy": "Proxy predeterminado",
+    "platformRules": "Reglas de plataforma",
+    "scope": "Ámbito",
+    "all": "Toda la aplicación",
+    "selected": "Plataformas seleccionadas",
+    "scopeHint": "Se aplica a las solicitudes compatibles y los clientes iniciados por Cockpit para las plataformas elegidas.",
+    "defaultHint": "Define la ruta predeterminada para solicitudes compatibles y clientes gestionados. La configuración de cada cuenta tiene prioridad.",
+    "inheritsDefault": "Usa el proxy predeterminado",
+    "platformProxy": "Proxy de la plataforma",
+    "platformProxyHint": "Se aplica a las solicitudes de la plataforma en Cockpit y a los clientes que inicia. El proxy de la cuenta tiene prioridad.",
+    "inheritsPlatform": "Usar el proxy de la plataforma",
+    "inheritsPlatformHint": "Usa el proxy de la plataforma si está activado y la configuración de proxy predeterminada en caso contrario."
+  },
   "common": {
+    "diagnosticOriginal": "Error original",
+    "moreActions": "Más acciones",
+    "activeFilters": "Filtros · {{count}}",
     "commonSettings": "Ajustes frecuentes",
     "automation": {
       "invalidPlatform": "Plataforma de cuenta desconocida. Ejecuta cockpit-cli account platforms para ver los ID compatibles.",
       "hostUnavailable": "Inicia la aplicación de escritorio Cockpit Tools con este directorio de datos y vuelve a intentarlo.",
       "responseTimeout": "Cockpit Tools no respondió a tiempo. Comprueba el estado actual antes de repetir un cambio.",
       "versionMismatch": "La CLI y la aplicación de escritorio usan versiones distintas de la automatización de cuentas. Actualízalas juntas.",
+      "hostFeatureUnavailable": "Actualiza Cockpit Tools para usar esta función.",
       "unauthorized": "No se pudo autenticar la solicitud local de automatización de cuentas.",
       "invalidAccountId": "Indica un ID de cuenta de la plataforma elegida o de la lista de miembros del servicio API.",
       "accountNotFound": "No se encontró la cuenta en la plataforma seleccionada.",
@@ -302,6 +333,7 @@
       "localProxyUnavailable": "No se puede conectar con el proxy local «{{proxy}}». Compruebe que el servicio del proxy esté activo.",
       "directConnection": "No se pudo conectar con {{target}}. Revise la red y vuelva a intentarlo.",
       "directTimeout": "Se agotó el tiempo de conexión con {{target}}. Revise la red y vuelva a intentarlo.",
+      "upstreamPayloadTooLarge": "El servidor de origen rechazó la solicitud porque su tamaño ({{size}}) supera el límite. Compacta el historial de la conversación o inicia una nueva y vuelve a intentarlo.",
       "recoveryExhaustedLargeRequest": "Los fallos o tiempos de espera repetidos del servidor ascendente detuvieron los reintentos automáticos para esta solicitud grande ({{size}}). Es posible que el historial o las imágenes hayan superado el límite de carga o de espera de respuesta; compacta la conversación o inicia una nueva y vuelve a intentarlo. Este error no indica cuota agotada.",
       "proxyLargeRequestTimeout": "El envío de esta solicitud grande ({{size}}) a {{target}} mediante el proxy “{{proxy}}” agotó el tiempo de espera antes de recibir respuesta. Un historial o imágenes muy grandes pueden superar el límite del proxy o del servidor; compacta la conversación, inicia una nueva o revisa el proxy.",
       "directLargeRequestTimeout": "El envío de esta solicitud grande ({{size}}) a {{target}} agotó el tiempo de espera antes de recibir respuesta. Un historial o imágenes muy grandes pueden superar el límite de carga o del servidor; compacta la conversación o inicia una nueva y vuelve a intentarlo."
@@ -392,7 +424,8 @@
       "averageSpeed": "Velocidad media",
       "serviceUnavailable": "Servicio API no disponible. Vuelve a intentarlo.",
       "tierAdjusted": "Ajustado a estándar",
-      "averageCache": "Aciertos medios de caché"
+      "averageCache": "Aciertos medios de caché",
+      "ownerQuotaExhausted": "La cuenta original ha agotado su cuota. Espera a que se restablezca o inicia una conversación nueva con una cuenta que tenga cuota disponible."
     },
     "apiKeyAccount": "Cuenta API Key",
     "status": "Estado",
@@ -512,6 +545,14 @@
       "workspaceDesc": "Copia y combina los índices de sesiones del workspace y el estado de restauración entre cuentas de {{platform}} de este dispositivo. No modifica la base cifrada de sesiones Builder/Agent ni sube contenido."
     },
     "shared": {
+      "accountSync": {
+        "title": "Sincronizar con {{destination}}",
+        "dialogTitle": "Sincronizar cuentas",
+        "source": "Origen",
+        "destination": "Destino",
+        "confirmMessage": "Se sincronizarán todas las cuentas del origen. Las cuentas coincidentes en el destino se actualizarán.",
+        "confirm": "Confirmar sincronización"
+      },
       "quotaCategories": {
         "other": "Otros",
         "extra": "Paquete adicional",
@@ -643,6 +684,8 @@
         "title": "No hay coincidencias"
       },
       "oauth": {
+        "reauthorizationRequired": "Se requiere una nueva autorización",
+        "reauthorizationAccountMismatch": "Vuelve a autorizar la cuenta original.",
         "failed": "Autorización fallida",
         "deviceAuth": "Autorización del dispositivo",
         "deviceCode": "Código del dispositivo",
@@ -662,7 +705,9 @@
         "timeoutRetry": "Actualizar enlace de autorización",
         "waiting": "Esperando autorización...",
         "manualCallbackLabel": "Introducir URL de callback manualmente",
-        "manualCallbackPlaceholder": "Pega la URL de callback completa, p. ej. http://localhost:1455/auth/callback?code=...&state=..."
+        "manualCallbackPlaceholder": "Pega la URL de callback completa, p. ej. http://localhost:1455/auth/callback?code=...&state=...",
+        "devtoolsLogin": "Iniciar sesión con las herramientas para desarrolladores de WeChat",
+        "devtoolsDesc": "Escanea el código QR con WeChat y confirma el inicio de sesión para añadir la cuenta de CodeBuddy CN."
       },
       "refreshAll": "Actualizar todo",
       "refreshSuccess": "Actualizado",
@@ -773,6 +818,24 @@
         "inProgress": "Conectando…",
         "success": "Conectado con Codex",
         "failed": "No se pudo conectar con Codex: {{error}}"
+      },
+      "authorizationBrowser": {
+        "custom": "Navegador personalizado…",
+        "programPath": "Ruta del navegador",
+        "chooseProgram": "Elegir la aplicación del navegador",
+        "invalidProgram": "Elige una aplicación o un ejecutable existente.",
+        "pickerFailed": "No se pudo abrir el selector de archivos.",
+        "choose": "Elegir navegador",
+        "open": "Abrir en {{name}}",
+        "systemDefault": "Navegador predeterminado",
+        "remember": "Recordar para esta cuenta",
+        "empty": "No se encontraron navegadores compatibles.",
+        "loadFailed": "No se pudieron cargar los navegadores instalados.",
+        "missing": "El navegador elegido no está disponible. Elige otro.",
+        "saveFailed": "No se pudo guardar el navegador elegido.",
+        "invalidLink": "Introduce un enlace HTTP o HTTPS válido.",
+        "rememberPlatform": "Recordar en esta plataforma",
+        "launchFailed": "No se pudo abrir el navegador. Inténtalo de nuevo."
       }
     },
     "topRightAd": {
@@ -840,7 +903,79 @@
       "removed": "Cuenta local eliminada"
     }
   },
+  "geminiDesktop": {
+    "title": "Gemini para escritorio",
+    "accountsLoadFailed": "No se pudieron cargar las cuentas de Gemini",
+    "detected": "Gemini detectado",
+    "launchUnavailable": "No se puede iniciar Gemini para escritorio en este dispositivo",
+    "launchFailed": "No se pudo abrir Gemini.",
+    "nativeAccountManagementUnavailable": "El cambio de cuenta en la aplicación no está disponible en este dispositivo.",
+    "openAccountPicker": "Elegir cuenta en Gemini",
+    "accountPickerHelp": "Abre el selector de Gemini para iniciar sesión o cambiar de cuenta.",
+    "launchOnSwitch": "Abrir Gemini al cambiar de cuenta",
+    "manageAccounts": "Gestionar cuentas de Gemini",
+    "noCurrentAccount": "No hay una cuenta de Gemini activa",
+    "switchAndLaunch": "Cambiar de cuenta y abrir Gemini",
+    "switchSucceeded": "Se cambió la cuenta de Gemini",
+    "switchFailed": "No se pudo cambiar la cuenta de Gemini",
+    "switchLaunchFailed": "Se cambió de cuenta, pero no se pudo abrir Gemini",
+    "sessionRejected": "Cuenta guardada. Gemini no pudo iniciar la sesión.",
+    "sessionUnconfirmed": "Gemini se abrió. El inicio de sesión aún no se ha confirmado.",
+    "refreshSucceeded": "Uso actualizado en {{count}} cuentas",
+    "refreshFailed": "No se pudo actualizar el uso de Gemini",
+    "deleteFailed": "No se pudieron eliminar las cuentas de Gemini",
+    "noteSaveFailed": "No se pudo guardar la nota",
+    "tagsSaveFailed": "No se pudieron guardar las etiquetas",
+    "auxEmailLabel": "Correo de recuperación",
+    "noteReadFailed": "No se pudieron cargar las notas.",
+    "fiveHour": "Uso actual (5 h)",
+    "weekly": "Límite semanal",
+    "usedPercent": "{{percent}} % usado",
+    "resetTime": "Restablecimiento: {{time}}",
+    "remainingUnits": "Quedan {{remaining}} de {{cap}}",
+    "aiCredits": "Créditos de IA",
+    "remainingCredits": "Créditos restantes: {{credits}}",
+    "creditsExpire": "Vence: {{time}}",
+    "overageEnabled": "Usar créditos de IA al superar el límite: {{status}}",
+    "staleUsage": "Últimos datos de uso disponibles",
+    "usageUnavailable": "Uso no disponible",
+    "usagePage": "Página oficial de uso",
+    "usageOpenFailed": "No se pudo abrir la página de uso",
+    "authorizationPending": "Autorización pendiente",
+    "authorizationRequired": "Se requiere una nueva autorización",
+    "authorize": "Autorizar",
+    "authSource": "Origen de la autorización",
+    "authSources": {
+      "oauth": "Autorización OAuth de Gemini",
+      "local_client": "Cliente local de Gemini",
+      "refresh_token": "Token de actualización",
+      "antigravity_import": "Importado de Antigravity"
+    },
+    "localAlias": "Alias local de la cuenta",
+    "oauthStartFailed": "No se pudo iniciar la autorización de Gemini",
+    "oauthCompleteFailed": "No se completó la autorización de Gemini. Vuelve a iniciarla.",
+    "oauthOpenFailed": "No se pudo abrir el enlace de autorización",
+    "oauthWaiting": "Esperando la respuesta del navegador",
+    "oauthCallbackFailed": "No se pudo enviar la respuesta. Comprueba la URL o el código.",
+    "sessionCloud": "Los chats principales se sincronizan a través de Gemini con la cuenta de Google activa. Al cambiar de cuenta se conserva el directorio local de cada cuenta, asociado a su propio userAlias.",
+    "sessionCodeMode": "El Code Mode integrado (agy) y la aplicación independiente Antigravity comparten los directorios de sesiones y MCP en ~/.gemini/antigravity*. Estos directorios se conservan al cambiar de cuenta.",
+    "sessionSingleInstance": "Actualmente, Gemini admite la instancia predeterminada. El cliente nativo comparte la configuración, las preferencias y el acceso al llavero.",
+    "flowNoticeTitle": "Guía de cuentas de Gemini (clic para expandir/contraer)",
+    "flowNoticeDesc": "Admite autorización local de cuentas Gemini y cambio directo de cuenta (con consulta oficial de uso en macOS), reemplazando los archivos de sesión nativos del cliente.",
+    "flowNoticePermission": "Lectura/escritura local y cifrado: macOS lee/escribe account_config y credenciales del Llavero; Windows guarda e intercambia perfiles en %APPDATA%\\Gemini y descifra cookies con DPAPI al iniciar sesión para identificar la cuenta.",
+    "flowNoticeNetwork": "Alcance de red: OAuth, identificación de cuenta y consultas de uso conectan solo con puntos finales oficiales de Google / Gemini; nunca se suben claves ni cookies a terceros.",
+    "sessionLoginRequired": "Se cambió a un perfil de sesión aislado y se abrió Gemini. Inicia sesión una vez; los próximos cambios serán automáticos.",
+    "windowsLoginDesc": "Haz clic abajo para abrir el inicio de sesión de Gemini. Tras iniciar sesión con Google, Cockpit Tools guardará automáticamente la sesión local para cambiar con un clic.",
+    "windowsLoginStart": "Iniciar sesión en Gemini",
+    "windowsLoginWaiting": "Esperando el inicio de sesión en la ventana de Gemini...",
+    "windowsLoginHint": "La sesión se guardará automáticamente al cargar la pantalla principal de Gemini. No cierres la ventana.",
+    "windowsLoginWindowClosed": "La ventana de Gemini se cerró antes de completar el inicio de sesión. Inténtalo de nuevo.",
+    "windowsSessionAuthRequired": "Aún no hay una sesión local guardada para esta cuenta. Haz clic en Autorizar para iniciar sesión en Gemini.",
+    "oauthAccountMismatch": "La cuenta iniciada no coincide con la cuenta objetivo a reautorizar.",
+    "oauthIdentityExists": "Esta cuenta de Google ya está registrada."
+  },
   "nav": {
+    "gemini": "Gemini",
     "workbuddyAi": "WorkBuddy AI",
     "overview": "Antigravity IDE​",
     "accounts": "Cuentas",
@@ -897,7 +1032,7 @@
   "platformLayout": {
     "customIconStorageFailed": "No se pudo guardar el icono personalizado. Puede que el almacenamiento local esté lleno. Elimina iconos sin usar y vuelve a intentarlo.",
     "title": "Diseño de plataformas",
-    "sidebarSelected": "Seleccionadas en la barra lateral {{count}}/{{max}}",
+    "sidebarSelected": "Barra lateral · {{count}}/{{max}}",
     "reset": "Restablecer por defecto",
     "tip": "Arrastra para reordenar. Se pueden mostrar hasta tres plataformas en la barra lateral. Si solo se selecciona una, solo se muestra una.",
     "sidebarToggle": "Mostrar en la barra lateral",
@@ -912,7 +1047,8 @@
     "sortPlaced": "Movido a la posición {{position}}.",
     "sortCancelled": "Ordenación cancelada.",
     "tipWithGroups": "Arrastra para ordenar. Pueden mostrarse hasta {{max}} entradas en la barra lateral. Los elementos secundarios de grupos no tienen interruptores de barra lateral/panel y solo se usan para la barra de menú y la plataforma predeterminada.",
-    "tipWithSidebarShortcuts": "Arrastra para reordenar. La barra lateral puede mostrar hasta {{max}} elementos, incluidas las plataformas individuales de un grupo.",
+    "tipWithSidebarShortcuts": "Arrastra los elementos para ordenarlos, fijarlos o soltarlos. Si la barra lateral está llena, el elemento fijado sustituye al último.",
+    "classicSidebarDrop": "Suelta aquí para fijar",
     "addGroup": "Agregar grupo",
     "editGroup": "Editar grupo",
     "deleteGroup": "Eliminar grupo",
@@ -1180,7 +1316,8 @@
       "syncThreadsNeedTwo": "Se requieren al menos dos instancias para sincronizar hilos",
       "launchPrepared": "El comando de inicio está listo",
       "codexManagedStoreLaunchUnsafe": "Windows Store no puede transferir de forma fiable el directorio de la instancia, por lo que se bloqueó la apertura de la cuenta predeterminada. Cambia esta instancia al modo de inicio CLI e inténtalo de nuevo. Detalles: {{detail}}",
-      "speedUpdated": "Velocidad actualizada"
+      "speedUpdated": "Velocidad actualizada",
+      "accountAppliesOnLaunch": "Cuenta guardada. Inicie o reinicie esta instancia para aplicar el cambio."
     },
     "accountLease": {
       "title": "Iniciando instancia de Codex",
@@ -1297,6 +1434,21 @@
     }
   },
   "settings": {
+    "storageOverview": {
+      "title": "Resumen de almacenamiento",
+      "estimated": "Uso estimado",
+      "available": "Espacio libre en disco {{size}}",
+      "updated": "Análisis del {{date}}",
+      "partial": "El análisis quedó incompleto. Se muestran los tamaños medidos hasta ahora.",
+      "host": "Datos de Cockpit Tools",
+      "worktrees": "Árboles de trabajo",
+      "sessions": "Sesiones",
+      "runtimes": "Entornos de ejecución",
+      "caches": "Cachés",
+      "other": "Otros",
+      "deletedEstimate": "Tamaño eliminado estimado {{size}}",
+      "freeSpaceChange": "Cambio del espacio libre en disco {{size}}"
+    },
     "instanceCleanup": {
       "title": "Limpieza de instancias",
       "description": "Analiza manualmente las carpetas de instancias administradas y elimina los datos que no estén referenciados por configuraciones de instancias ni procesos en ejecución. No se elimina nada automáticamente.",
@@ -1345,6 +1497,7 @@
       "autoRefresh": "Actualización automática de cuota de Antigravity IDE",
       "codexAutoRefresh": "Actualización automática de cuota de Codex",
       "autoRefreshDesc": "Frecuencia de actualización en segundo plano",
+      "antigravityAutoRefreshDesc": "Consulta la cuota en la API de Google con el intervalo elegido. Para detener estas consultas, desactiva la actualización automática y las tareas de activación por restablecimiento de cuota. Si el indicador de cuota sincroniza en tiempo real, se omite la cuenta activa.",
       "codexAutoRefreshDesc": "Frecuencia de actualización en segundo plano",
       "autoRefreshDisabled": "Deshabilitado",
       "autoRefreshCustom": "Personalizado...",
@@ -1559,6 +1712,8 @@
       "terminalSystem": "Predeterminado del sistema",
       "terminalSystemWindowsCompatibility": "Compatibilidad del sistema (PowerShell)",
       "currentAccountRefreshRequiresAutoRefresh": "Activa primero «Actualización automática de cuota» para configurar la actualización de la cuenta actual.",
+      "currentAccountRefreshManagedByQuotaCapsule": "El indicador actualiza la cuota en directo. Si se interrumpe, se reanuda la actualización en segundo plano.",
+      "currentAccountRefreshQuotaCapsuleActiveDisabledFallback": "Las actualizaciones en directo están activas mediante el indicador de cuota. Activa «Actualización automática de cuota» solo si deseas sondeo de respaldo en segundo plano al desconectarse.",
       "codebuddyCnAppPath": "Ruta de la aplicación CodeBuddy CN",
       "codebuddyCnAppPathDesc": "Dejar en blanco para usar la ruta predeterminada",
       "codebuddyCnAppPathPlaceholder": "Ruta predeterminada",
@@ -1603,7 +1758,7 @@
       "claudeAutoRefresh": "Actualización automática de cuota de Claude",
       "claudeAutoRefreshDesc": "Actualiza automáticamente en segundo plano la caché de cuota de las cuentas de Claude.",
       "claudeShareCodeSessionsOnSwitch": "Sincronizar sesiones de Code al cambiar de cuenta",
-      "claudeShareCodeSessionsOnSwitchDesc": "Comparte la lista de sesiones de Code entre cuentas locales al cambiar el perfil predeterminado de Claude Desktop en macOS.",
+      "claudeShareCodeSessionsOnSwitchDesc": "Comparte la lista de sesiones de Code entre cuentas locales al cambiar el perfil predeterminado de Claude Desktop en macOS y Windows.",
       "claudeAppPath": "Destino de inicio de Claude Desktop",
       "claudeAppPathDesc": "El perfil predeterminado puede usar un destino de Microsoft Store; las instancias múltiples necesitan el Claude.exe real.",
       "tokenKeeper": "Conservar auth",
@@ -2041,6 +2196,35 @@
       "skinName": "Nombre del tema",
       "manageSkin": "Gestionar tema: {{name}}",
       "deleteSkinConfirm": "¿Eliminar «{{name}}»? Al eliminar el tema activo se restaura el fondo predeterminado."
+    },
+    "commandLine": {
+      "title": "Herramientas de línea de comandos",
+      "description": "Usa cockpit-cli para consultar cuentas y cuotas y cambiar de cuenta.",
+      "notInstalled": "Comando sin instalar",
+      "notBundled": "Esta versión no incluye la CLI",
+      "onPath": "Disponible en PATH",
+      "offPath": "Instalado, fuera de PATH",
+      "pathUnknown": "Estado de PATH desconocido",
+      "hostReady": "Conexión de escritorio lista",
+      "hostUnavailable": "Conexión de escritorio no disponible",
+      "update": "Actualizar comando",
+      "install": "Instalar comando",
+      "addToPath": "Añadir a PATH",
+      "verify": "Ejecuta este comando en una terminal para verificar la conexión con la aplicación de escritorio.",
+      "error": "Herramientas de línea de comandos: {{error}}",
+      "shadowed": "Se ejecutará primero otro cockpit-cli: {{path}}",
+      "aiSetup": "Conectar un cliente de IA",
+      "copySetupPrompt": "Copiar instrucciones",
+      "mcpTitle": "MCP local",
+      "skillTitle": "Habilidad",
+      "copyMcpPrompt": "Copiar instrucción de MCP",
+      "copySkillPrompt": "Copiar instrucción de instalación",
+      "mcpPrompt": "Añade el servidor cockpit-tools de abajo a la configuración de MCP en el formato del cliente de IA actual. Conserva los demás servidores y llama a check_connection para comprobar la conexión.",
+      "skillPrompt": "Ejecuta el comando de abajo, guarda la salida como cockpit-local/SKILL.md en el directorio de habilidades del cliente de IA y comprueba que el cliente reconoce la habilidad.",
+      "copyCodexMcp": "Copiar config. de Codex",
+      "copyJsonMcp": "Copiar JSON de MCP",
+      "exportSkill": "Exportar habilidad",
+      "skillExported": "Habilidad exportada"
     }
   },
   "appPath": {
@@ -2080,6 +2264,66 @@
     }
   },
   "accounts": {
+    "agyQuota": {
+      "regionIneligible": "Región no admitida",
+      "regionExplanation": "Esta cuenta no cumple los requisitos porque Antigravity aún no está disponible en tu ubicación.",
+      "cliRequired": "CLI no instalada",
+      "cliOutdated": "CLI desactualizada",
+      "authRequired": "Inicia sesión en la CLI",
+      "subscriptionRequired": "Se requiere una suscripción activa",
+      "identityMismatch": "La cuenta de la CLI no coincide",
+      "cliIo": "No se pudo ejecutar la CLI",
+      "cliTimeout": "La consulta de la CLI caducó",
+      "invalidResponse": "Respuesta de la CLI no válida",
+      "cliFailed": "Falló la consulta de agy",
+      "details": "Detalles",
+      "exitCode": "Código de salida {{code}}",
+      "originalError": "Error original",
+      "legacyQuotaShown": "Se muestra la cuota de la API anterior.",
+      "legacyFailed": "Error de la API anterior",
+      "legacyEmpty": "La API anterior no devolvió ninguna cuota.",
+      "legacySource": "API anterior",
+      "install": {
+        "bannerMissingTitle": "Instala Antigravity CLI (agy) para consultar la cuota oficial",
+        "bannerOutdatedTitle": "agy v{{current}} está desactualizado (requiere v{{minimum}}+)",
+        "bannerDesc": "El CLI oficial agy detecta con precisión elegibilidad regional, suscripción y ventanas de cuota compartidas. Sin él, se usa la API anterior.",
+        "installAction": "Instalar agy",
+        "upgradeAction": "Actualizar agy",
+        "configureAction": "Configurar ruta",
+        "setupFromErrorAction": "Instalar o configurar agy",
+        "dismissAction": "Ocultar",
+        "installingShort": "Instalando...",
+        "modalTitle": "Instalar y configurar Antigravity CLI (agy)",
+        "statusLabel": "Estado actual",
+        "statusReady": "Listo (v{{version}})",
+        "statusOutdated": "Desactualizado (v{{version}})",
+        "minimumVersionLabel": "Versión mínima",
+        "currentPathLabel": "Ruta activa",
+        "defaultPathLabel": "Ruta predeterminada",
+        "autoSectionTitle": "Instalar desde la fuente oficial",
+        "autoSectionDesc": "Descarga agy desde el canal oficial de Google, comprueba su huella SHA-512 y versión, y lo instala de forma atómica sin volver a bajar versiones compatibles.",
+        "manualSectionTitle": "Usar un binario local existente",
+        "manualSectionDesc": "Si ya instalaste agy en otra carpeta, selecciónalo o escanéalo aquí (sincronizado con Ajustes generales y rápidos).",
+        "recheckAction": "Volver a comprobar",
+        "refreshQuotaNow": "Actualizar todas las cuotas",
+        "phaseChecking": "Consultando manifiesto oficial...",
+        "phaseDownloading": "Descargando paquete oficial...",
+        "phaseDownloadingVersion": "Descargando agy v{{version}}...",
+        "phaseVerifying": "Verificando suma SHA-512...",
+        "phaseInstalling": "Verificando binario e instalando...",
+        "errors": {
+          "busy": "Ya hay otra instalación de agy en curso. Inténtalo en unos momentos.",
+          "timeout": "Tiempo agotado al conectar o descargar. Revisa tu red o proxy.",
+          "network": "No se pudo conectar al servidor oficial. Revisa tu red/proxy o instálalo desde la terminal.",
+          "checksum": "La verificación SHA-512 falló. Se canceló la instalación y se limpiaron los temporales.",
+          "permission": "Permiso denegado en la carpeta destino. Revisa permisos o define otra ruta.",
+          "unsupportedPlatform": "La instalación integrada no está disponible en este sistema. Consulta la guía oficial.",
+          "invalidPackage": "El manifiesto o paquete oficial no es válido. Inténtalo más tarde.",
+          "verifyFailed": "El binario agy descargado no pudo iniciarse. Se conservaron los archivos actuales.",
+          "generic": "Error al instalar agy: {{error}}"
+        }
+      }
+    },
     "recycleBinDescription": "Las cuentas eliminadas se guardan localmente y se pueden restaurar o exportar. La restauración no cambia la cuenta activa ni inicia el cliente automáticamente.",
     "autoSwitch": {
       "notificationTitle": "Cambio automático de cuenta en Antigravity",
@@ -2276,6 +2520,7 @@
       "success": "OAuth autorizado",
       "failed": "OAuth falló: {{error}}",
       "hint": "Recomendamos completar Google OAuth en el navegador.",
+      "pendingEmailPlaceholder": "Introduce el correo de la cuenta Google",
       "start": "Iniciar autorización OAuth",
       "continue": "Ya autoricé, continuar",
       "linkLabel": "Enlace de autorización",
@@ -2422,6 +2667,10 @@
       "claudeAndGptModels": "Modelos Claude y GPT",
       "weeklyLimit": "Límite semanal",
       "fiveHourLimit": "Límite de 5 h"
+    },
+    "desktopInstanceUsage": {
+      "mainConflict": "La instancia principal de Antigravity usa esta cuenta. Seleccione otra cuenta para la instancia secundaria.",
+      "namedConflict": "Una instancia secundaria de Antigravity en ejecución usa esta cuenta. Seleccione otra cuenta para la instancia principal."
     }
   },
   "overview": {
@@ -2525,6 +2774,10 @@
     "refreshFailed": "Error al actualizar"
   },
   "wakeup": {
+    "networkNotice": "Ejecutar una tarea de activación o una prueba envía solicitudes a los modelos de Google. Esto puede activar verificaciones adicionales o restricciones temporales en la cuenta.",
+    "failureAlert": {
+      "title": "Falló la tarea de activación"
+    },
     "title": "Tareas de activación",
     "subtitle": "Gestiona múltiples tareas de activación automática con controles independientes.",
     "verification": {
@@ -2574,6 +2827,7 @@
     "historyPromptLabel": "Palabra de activación: {{prompt}}",
     "errorUi": {
       "acpCliUnavailable": "Instala o actualiza Antigravity CLI para usar ACP.",
+      "acpProbeTimeout": "Se agotó el tiempo al comprobar si Antigravity CLI admite ACP. Inténtalo de nuevo más tarde.",
       "acpAuthRequired": "Vuelve a autorizar esta cuenta de Antigravity para ACP.",
       "acpTimeout": "La activación por ACP agotó el tiempo de espera.",
       "acpInteractive": "ACP solicitó una herramienta o una entrada durante la activación.",
@@ -2612,6 +2866,7 @@
       "joiner": ", ​",
       "moreItems": "{{items}} ({{total}} elementos)",
       "quotaReset": "Activación al reiniciar cuota",
+      "quotaResetCooldown": "Reinicio de cuota · espera mínima {{minutes}} min",
       "crontab": "Tabulador cron: {{expr}}",
       "daily": "Diario {{times}}{{suffix}}",
       "weekly": "Semanal {{days}} {{times}}{{suffix}}",
@@ -2694,6 +2949,7 @@
       "acpTokenLimit": "ACP usa el límite de salida de la CLI.",
       "transportClientless": "Sin cliente",
       "modelSelect": "Selección de modelos",
+      "targetNotListed": "No figura en la lista actual",
       "modelHint": "En el mismo grupo de cuota, elige un modelo. Varios modelos se activan en secuencia.",
       "modelsEmpty": "No hay modelos recomendados",
       "accountSelect": "Selección de cuentas",
@@ -2728,6 +2984,9 @@
       "crontabPreviewEmpty": "Introduce una expresión Crontab válida",
       "weeklyQuotaResetOnly": "Activar solo al restablecerse la cuota semanal",
       "weeklyQuotaResetHint": "Cada cuenta seleccionada se activa cuando se restablece su propia cuota semanal.",
+      "quotaResetCooldownLabel": "Espera mínima entre activaciones",
+      "quotaResetCooldownHint": "Intervalo mínimo entre activaciones por reinicio normal de cuota: {{min}} minutos. No se aplica a reinicios semanales.",
+      "quotaResetCooldownInvalid": "Introduce un número entero de minutos entre {{min}} y {{max}}.",
       "timeWindowEnabled": "Habilitar ventana horaria",
       "timeWindowHint": "Al habilitar, el reinicio de cuota se activa solo dentro de la ventana; fuera se usan horas fijas.",
       "timeWindow": "Ventana activa de reinicio de cuota",
@@ -2839,9 +3098,12 @@
       "selectWorkingDir": "Elige la carpeta de trabajo de Codex CLI"
     },
     "resetAutomation": {
+      "legacyPending": "Hay un canje de una versión anterior sin confirmar y sin ID de tarjeta. Consulta primero el historial oficial.",
+      "confirmationTimeout": "Se agotó el tiempo para cargar las tarjetas. Inténtalo otra vez.",
       "nothingToReset": "No hay ningún periodo de cuota que requiera un restablecimiento.",
       "unknownOutcome": "No se pudo confirmar el resultado. Inténtalo de nuevo.",
       "noCredits": "Sin tarjetas",
+      "selectionUnavailable": "No se pudo seleccionar de forma segura la tarjeta de restablecimiento que caduca antes. Actualiza los detalles de las tarjetas e inténtalo de nuevo; no se usará ninguna otra tarjeta automáticamente.",
       "minutes": "min",
       "hours": "horas",
       "days": "días",
@@ -2957,6 +3219,7 @@
       "maintenanceDeferred": "Parte del mantenimiento sigue pendiente. Se conserva el historial; vuelve a intentarlo desde la gestión de sesiones."
     },
     "launchErrors": {
+      "guardianBudgetRepairFailed": "Codex no pudo verificar la reparación del presupuesto de Guardian. Revisa la configuración de Guardian de esta instancia ({{path}}) y vuelve a intentarlo.",
       "sessionRestoreFailed": "Falló la reparación de sesiones y la restauración está incompleta. Inicio detenido; revisa los registros y las copias de seguridad antes de reintentar.",
       "bindingFailed": "No se pudo confirmar la cuenta vinculada. Se detuvo el inicio; vuelve a cambiar de cuenta.",
       "processScanFailed": "No se pudieron comprobar los procesos anteriores en segundo plano. Se detuvo el inicio; vuelve a intentarlo.",
@@ -3262,8 +3525,7 @@
         "normal": "Modo normal",
         "incognito": "Modo privado",
         "unavailable": "No se encontró un navegador con modo privado.",
-        "sessionInvalid": "El enlace de inicio de sesión caducó. Actualízalo e inténtalo de nuevo.",
-        "launchFailed": "No se pudo abrir el navegador. Inténtalo de nuevo."
+        "sessionInvalid": "El enlace de inicio de sesión caducó. Actualízalo e inténtalo de nuevo."
       }
     },
     "token": {
@@ -3791,6 +4053,13 @@
       "resetCredits": "Reinicios {{count}}",
       "resetCreditsTitle": "Reinicios restantes para la ventana de 5 horas: {{count}}",
       "resetCreditConfirm": "¿Confirmar?",
+      "resetCreditChooseCard": "Elige una tarjeta de reinicio",
+      "resetCreditSelectedCard": "Seleccionada",
+      "resetCreditConfirmUse": "Confirmar uso",
+      "resetCreditNoExpiry": "Sin caducidad",
+      "resetCreditRetryCard": "El canje anterior está sin confirmar. Puedes reintentarlo con la misma tarjeta.",
+      "resetCreditReselect": "La tarjeta elegida ya no está disponible o ha cambiado de estado. Elige una tarjeta y vuelve a confirmar.",
+      "resetCreditReceiptMismatch": "El servidor informó del canje de otra tarjeta. Consulta el historial.",
       "resetCreditDialogTitle": "¿Restablecer tu uso?",
       "resetCreditDialogDesc": "Restablece el límite de velocidad para seguir trabajando sin interrupciones. Restablecimientos disponibles: {{count}}.",
       "resetCreditDialogAction": "Restablecer uso",
@@ -5759,7 +6028,9 @@
       "serverList": "Servidores",
       "serverListLead": "Elige los destinos de sincronización (puedes seleccionar varios)",
       "serverCount": "{{count}} servidores",
-      "autoSyncBadge": "Automático"
+      "autoSyncBadge": "Automático",
+      "builtinOpenaiRelay": "Los chats existentes siguen funcionando (relé openai integrado)",
+      "builtinOpenaiRelayHint": "Al sincronizar una clave API de terceros, conserva el proveedor openai integrado y lo apunta al relé para que los chats existentes dejen de devolver 401. Al volver a ChatGPT se restablece."
     },
     "accounts": {
       "showRelayQuota": "Mostrar cuota relay",
@@ -6260,6 +6531,8 @@
         "nodes": "Nodos",
         "noResults": "No hay recursos coincidentes",
         "groupPolicyChoice": "Regla del grupo",
+        "advancedPolicies": "Reglas avanzadas ({{count}})",
+        "advancedPoliciesHint": "Conserva los ajustes de los grupos de reglas de la suscripción; normalmente no es necesario cambiarlos. Abrir esta sección no cambia la salida seleccionada.",
         "blockingMemberHint": "Este miembro bloquea las solicitudes sin recurrir a una conexión directa.",
         "chooseMember": "Elegir miembro del grupo",
         "chooseAccount": "Elegir cuenta",
@@ -6502,6 +6775,9 @@
         "routeUnknown": "No se pudo determinar la ruta de proxy del cliente. Codex no se ha iniciado; revisa el proxy del cliente y .env.",
         "changed": "Los ajustes de país cambiaron durante la comprobación. Reintenta para verificar los ajustes actuales.",
         "storage": "No se pudieron leer o guardar los ajustes de país.",
+        "policyDamaged": "No se ha podido leer la configuración del país de salida. Puedes hacer una copia y restablecerla.",
+        "reset": "Copiar y restablecer",
+        "resetHint": "Se conservará el archivo original. Se desactivará la comprobación para todas las cuentas y podrás volver a activarla en cada una.",
         "invalid": "Elige un país o región válido.",
         "search": "Buscar país o código",
         "actual": "País o región observado",
@@ -6524,7 +6800,7 @@
         "route_direct": "Conexión directa forzada",
         "route_env": "Archivo .env cliente",
         "route_environment": "Entorno heredado",
-        "route_system": "Proxy de Windows",
+        "route_system": "Proxy del sistema",
         "route_network": "Ruta de red predeterminada",
         "route_unknown": "Aún sin determinar",
         "progressCountries": "Esperado: {{expected}} · Observado: {{actual}}",
@@ -6536,7 +6812,7 @@
         "source_saved": "Guardadas para esta cuenta",
         "source_env": "Archivo .env del cliente",
         "source_environment": "Variables heredadas",
-        "source_system": "Proxy del sistema Windows",
+        "source_system": "Proxy del sistema",
         "source_none": "No se detectó un proxy explícito",
         "source_unknown": "Sin identificar",
         "hint": "Solo HTTP_PROXY, HTTPS_PROXY, ALL_PROXY y NO_PROXY. Se aplican al próximo inicio desde Cockpit con la configuración del cliente; se conservan las demás entradas .env.",
@@ -6872,6 +7148,7 @@
       "noCredit": "Sin reinicios disponibles",
       "pending": "Pendiente de confirmación",
       "unconfirmed": "Resultado sin confirmar",
+      "rejected": "Solicitud rechazada; no se usó ninguna tarjeta",
       "manual": "Uso manual",
       "expiry": "Automático · vencimiento",
       "weekly": "Automático · cuota semanal",
@@ -7095,7 +7372,12 @@
       "scopeAnyGroup": "Cualquier grupo de modelos",
       "scopeSelectedGroups": "Grupos de modelos seleccionados",
       "selectedGroups": "Grupos seleccionados",
-      "selectedGroupsEmpty": "No hay grupos de modelos disponibles"
+      "selectedGroupsEmpty": "No hay grupos de modelos disponibles",
+      "claudeFamily": "Supervisar la cuota de los modelos Claude",
+      "antigravityFamily": "Supervisar la cuota de los modelos Antigravity (Gemini / Carbon)",
+      "familyThreshold": "Umbral independiente (%)",
+      "familyThresholdInherit": "Usar los umbrales existentes",
+      "familyThresholdHint": "Déjelo vacío para usar los umbrales compartidos y los de 5 h / semanales anteriores. Un umbral independiente se aplica a todos los períodos de cuota de esa familia. Las familias desactivadas se excluyen de los disparadores, la comprobación de candidatos y la clasificación; los créditos se siguen comprobando por separado."
     },
     "quotaAlert": {
       "title": "Alerta de cuota",
@@ -7291,8 +7573,13 @@
       "batchFailureEntry": "{{email}}: {{error}}​",
       "batchFailureMore": "{{count}} más fallaron"
     },
-    "oauth": {
-      "desc": "Haz clic en el botón de abajo y completa la autorización de Devin en tu navegador."
+    "devinAuth": {
+      "desc": "Abre la página de autorización de Devin y pega el código que aparece después de iniciar sesión.",
+      "codeLabel": "Código de autorización",
+      "openFailed": "No se pudo abrir la página de autorización de Devin. Inténtalo de nuevo.",
+      "codeRejected": "Devin rechazó el código. Obtén uno nuevo e inténtalo de nuevo.",
+      "requestFailed": "No se pudo conectar con el servicio de Devin. Inténtalo de nuevo.",
+      "invalidResponse": "Devin devolvió una respuesta incompleta. Inténtalo de nuevo."
     },
     "token": {
       "desc": "Pega tu token de acceso de Devin o los datos JSON exportados.",
@@ -7336,6 +7623,13 @@
     }
   },
   "kiro": {
+    "externalIdp": {
+      "label": "IdP externo",
+      "description": "Elige identidad externa en la aplicación oficial de Kiro. Inicia sesión con tu correo laboral o la URL de tu organización e importa la sesión local.",
+      "open": "Abrir Kiro",
+      "import": "Importar identidad externa",
+      "notFound": "Kiro no tiene una sesión de identidad externa activa. Inicia sesión primero en la aplicación oficial."
+    },
     "account": {
       "signedInWithUnknown": "Proveedor de acceso desconocido",
       "signedInWithProvider": "Sesión iniciada con {{provider}}",
@@ -7411,6 +7705,7 @@
     "injectToVSCode": "Cambiar a Kiro"
   },
   "cursor": {
+    "deviceBoundLogin": "Este acceso usa una clave del dispositivo. Inicia sesión en la aplicación oficial de Cursor y usa la sesión allí.",
     "subscription": "Suscripción",
     "injectToCursor": "Cambiar a Cursor",
     "quota": {
@@ -8024,6 +8319,7 @@
       "statusNormal": "Estado: normal",
       "statusSynced": "Estado: sync",
       "statusSyncedPending": "Estado: sync, resto pendiente",
+      "creditsLeft": "Créditos restantes: {{value}}",
       "fastAvailable": "Rápido: {{times}}",
       "fastTimes": "{{count}}",
       "fastUnlimited": "Ilimitado",
@@ -8077,6 +8373,12 @@
     }
   },
   "codebuddyCli": {
+    "followTitle": "Seguimiento de cuenta en la terminal",
+    "followHint": "Opcional: el comando codebuddy sin argumentos en PowerShell usa la cuenta seleccionada en Cockpit. Las llamadas con argumentos siguen usando la CLI original. Desactívalo cuando quieras para eliminar el enlace.",
+    "followInstall": "Activar seguimiento en la terminal",
+    "followUninstall": "Desactivar seguimiento en la terminal",
+    "followEnabled": "Seguimiento en la terminal activado",
+    "followDisabled": "Seguimiento en la terminal no activado",
     "launchTitle": "Iniciar {{app}}",
     "launchDesktop": "Iniciar la aplicación de escritorio",
     "recheck": "Volver a comprobar",
@@ -8133,7 +8435,26 @@
     },
     "syncFailed": "Error al sincronizar: {{error}}",
     "syncSuccess": "{{count}} cuenta(s) sincronizada(s) con WorkBuddy",
-    "syncToWorkbuddy": "Sincronizar con WorkBuddy"
+    "syncToWorkbuddy": "Sincronizar con WorkBuddy",
+    "injectToEditors": "Inyectar estado de sesión",
+    "injectConfirm": "Esto escribe el estado de sesión de la cuenta actual en el destino. ¿Continuar?",
+    "injectConfirmCli": "Cierra las sesiones activas de CodeBuddy CLI antes de continuar. El inicio de sesión de la cuenta seleccionada se guardará en este equipo y se usará al volver a abrir cbc. ¿Continuar?",
+    "injectHint": "Escribe el estado de sesión de la cuenta actual en el destino (extensión de VS Code / IDE de JetBrains / CLI) sin cerrar el programa en ejecución. La instancia actual sigue usando la cuenta anterior; reiníciala para que la nueva cuenta surta efecto (VS Code: en 24 horas; cbc: ciérralo y vuelve a iniciarlo).",
+    "injectToVSCodeExt": "Inyectar en el complemento de VS Code",
+    "injectToJetBrains": "Inyectar en el IDE de JetBrains",
+    "injectToCli": "Inyectar en la CLI (cbc)",
+    "injectResult": {
+      "vscodeExt": "Se escribio el estado de sesion de {{account}} (complemento CodeBuddy de VS Code). {{hint}}.",
+      "jetbrains": "Se escribio el estado de sesion de {{account}} (IDE de JetBrains). {{hint}}.",
+      "cli": "Estado de sesión escrito para {{account}} (CodeBuddy CLI). {{hint}}.",
+      "unknown": "Se escribio el estado de sesion de {{account}}. {{hint}}."
+    },
+    "injectReloadHint": {
+      "restartVscode24h": "Reinicia VS Code para que tenga efecto, en un plazo de 24 horas",
+      "restartIde": "Reinicia el IDE para que tenga efecto",
+      "restartCli": "Un cbc recién iniciado lo aplica de inmediato; un cbc en ejecución debe reiniciarse, o su renovación de token sobrescribirá esta inyección",
+      "unknown": "Reinicia el editor para que tenga efecto"
+    }
   },
   "workbuddyAi": {
     "search": "Buscar cuentas de WorkBuddy AI",
@@ -8159,6 +8480,10 @@
   "workbuddy": {
     "errors": {
       "nodeAppPath": "Esta ruta apunta al entorno de ejecución de Node ({{path}}). Selecciona WorkBuddy.exe.",
+      "keyBindingUnavailable": "La versión instalada de WorkBuddy no permite leer la clave de cifrado en segundo plano. Actualiza WorkBuddy a la versión 5.12.0 o posterior y vuelve a intentarlo.",
+      "keyPreparing": "Se está preparando la clave de cifrado de WorkBuddy. Vuelve a intentarlo en unos instantes.",
+      "keyReadTimedOut": "Se agotó el tiempo de espera al leer la clave de cifrado de WorkBuddy. Vuelve a intentarlo.",
+      "keyWorkerFailed": "No se pudo iniciar la lectura de la clave de cifrado de WorkBuddy. Vuelve a intentarlo.",
       "keyProcessFailed": "No se pudo leer la clave oficial de WorkBuddy. Se conservaron los datos de inicio de sesión. Comprueba la ruta del cliente ({{path}}) en Ajustes y luego busca actualizaciones."
     },
     "desktopEdition": "WorkBuddy (edición de China)",
@@ -9189,6 +9514,15 @@
     }
   },
   "claude": {
+    "officialCliLogin": {
+      "tab": "Acceso a Claude Code",
+      "description": "La CLI oficial de Claude Code abre el navegador para iniciar sesión. Después puedes consultar aquí el estado.",
+      "open": "Abrir acceso a Claude Code",
+      "check": "Comprobar conexión",
+      "signedIn": "La CLI oficial tiene una sesión activa.",
+      "signedOut": "La CLI oficial no tiene una sesión activa.",
+      "statusUnavailable": "No se pudo leer el estado de Claude Code."
+    },
     "import": {
       "localSuccess": "Se importaron {{count}} sesión(es) local(es) de Claude",
       "localClient": "Importar Claude actual",
@@ -9802,6 +10136,30 @@
     "saved": "Guardado. Se aplicará a las nuevas solicitudes."
   },
   "antigravityTokenUsage": {
+    "activity": {
+      "previous": "Página anterior",
+      "next": "Página siguiente",
+      "title": "Uso por minuto",
+      "count": "{{formatted}} registros",
+      "description": "Las filas agrupan las solicitudes por minuto, conversación, modelo y proveedor. Abre una conversación para ver sus solicitudes.",
+      "time": "Hora",
+      "source": "Instancia / origen",
+      "allSources": "Todos los orígenes",
+      "main": "Instancia principal de escritorio",
+      "secondary": "Instancia secundaria de escritorio {{number}}",
+      "modelProvider": "Modelo / proveedor",
+      "newInput": "Entrada sin caché",
+      "cacheRead": "Lectura caché",
+      "cacheWrite": "Escritura caché",
+      "cacheHit": "Aciertos de caché",
+      "cacheFormula": "Lecturas de caché ÷ (entrada sin caché + escrituras en caché + lecturas de caché), según los tókenes registrados.",
+      "estimated": "Tókenes estimados",
+      "loading": "Cargando uso…",
+      "empty": "No hay uso para los filtros seleccionados.",
+      "page": "Página {{page}} de {{total}}",
+      "hourly": "Uso por hora",
+      "unknownTime": "Hora sin registrar"
+    },
     "context": {
       "requestContext": "Contexto de la solicitud",
       "coverage": "{{reported}} registrados · {{estimated}} estimados · {{missing}} sin datos",
@@ -9861,7 +10219,10 @@
       "label": "Carpeta de datos:",
       "customBadge": "Personalizado",
       "choose": "Cambiar carpeta",
-      "reset": "Restablecer"
+      "reset": "Restablecer",
+      "instanceDirs": "Carpetas de datos secundarias incluidas: {{count}}",
+      "instanceDirs_one": "Carpetas de datos secundarias incluidas: {{count}}",
+      "instanceDirs_other": "Carpetas de datos secundarias incluidas: {{count}}"
     },
     "actions": {
       "refresh": "Actualizar",
@@ -9956,6 +10317,106 @@
       "fileOps": "Archivos L/E",
       "commands": "Comandos",
       "subagents": "Subagentes"
+    },
+    "tabs": {
+      "usage": "Uso de sesiones",
+      "calibration": "Capacidad de cuota"
+    },
+    "calibration": {
+      "scope": {
+        "tierLabel": "Nivel de plan",
+        "accountLabel": "Cuenta",
+        "auto": "Auto (Nivel más activo)",
+        "all": "Todos los niveles",
+        "allAccounts": "Todas las cuentas del nivel",
+        "resolved": "Alcance: {{tier}}"
+      },
+      "filters": {
+        "sinceLabel": "Inicio personalizado"
+      },
+      "actions": {
+        "toggleMask": "Ocultar correos de cuentas",
+        "mask": "Ocultar correos",
+        "unmask": "Mostrar correos"
+      },
+      "empty": {
+        "title": "Aún no hay historial de observaciones de cuota",
+        "desc": "Actualiza tus cuentas de Antigravity en Cockpit Tools mientras usas el IDE para correlacionar las caídas de cuota con el consumo local de tokens."
+      },
+      "attribution": {
+        "attributed": "El gasto de tokens se atribuye por cuenta según los intervalos de sesión de escritorio.",
+        "localPool": "Los registros locales de tokens se agrupan entre sesiones de Antigravity en este dispositivo; filtra por el nivel activo para máxima precisión."
+      },
+      "confidence": {
+        "high": "Confianza alta",
+        "medium": "Confianza media",
+        "low": "Muestra baja",
+        "lowHint": "La caída en esta ventana es pequeña ({{weeklyDrop}}% semanal / {{h5Drop}}% 5h). El redondeo entero puede ampliar la variación hasta consumir ≥15% semanal."
+      },
+      "era": {
+        "custom": "Ventana personalizada",
+        "current": "Ciclo {{index}} (Actual)",
+        "historical": "Ciclo {{index}}",
+        "now": "Ahora"
+      },
+      "kpi": {
+        "weeklyPool": "Grupo semanal 100% est. / cuenta",
+        "projectedFrom5h": "Ref. 5h×4: {{usd}}",
+        "h5Pool": "Grupo 5h 100% est. / cuenta",
+        "ratio5hWeekly": "Relación caída 5h / semanal: {{ratio}}×",
+        "no5hRatio": "Sin muestra de caída de 5h",
+        "windowSpend": "Gasto y caída de cuota en ventana",
+        "dropSummary": "-{{weekly}}% sem. · -{{h5}}% 5h · {{turns}} turnos",
+        "cacheMix": "Tasa de caché y proporción",
+        "mixObserved": "Mezcla observada ({{tokens}})",
+        "mixFallback": "Mezcla de referencia (90% caché / 9% ent. / 1% sal.)"
+      },
+      "sections": {
+        "modelCapacity": "Capacidad equivalente de tokens por modelo",
+        "modelCapacityHint": "Tarifas oficiales temporales ponderadas por tu caché activa",
+        "cycleHistory": "Historial de calibración por ciclo de reinicio",
+        "cycleCount": "{{count}} ciclos detectados",
+        "accounts": "Cuentas y observaciones de cuota",
+        "accountCount": "{{count}} en alcance / {{total}} total"
+      },
+      "columns": {
+        "model": "Modelo",
+        "blendedRate": "Tarifa mixta $/1M",
+        "weeklyCapacity": "100% semanal / cuenta",
+        "h5Capacity": "100% 5h / cuenta",
+        "remainingWeekly": "Restante est. (alcance)",
+        "cycle": "Ciclo",
+        "window": "Ventana temporal",
+        "drops": "Caída sem. / 5h",
+        "geminiSpend": "Gasto API Gemini",
+        "weeklyUsd": "USD semanal 100%",
+        "h5Usd": "USD 5h 100%",
+        "confidence": "Confianza",
+        "account": "Cuenta",
+        "tier": "Nivel",
+        "h5Remaining": "Restante 5h",
+        "weeklyRemaining": "Restante semanal",
+        "resetAt": "Reinicio semanal",
+        "windowDrop": "Caída en ventana"
+      }
+    },
+    "forecast": {
+      "title": "Pronóstico de cuota de Antigravity",
+      "basis": "Cuentas Pro · tokens equivalentes a Gemini 4 Hydrogen",
+      "assumptions": "El cálculo usa el consumo de Gemini que se pudo atribuir a una cuenta durante los últimos 14 días completos según la hora local. Supone una demanda uniforme y solo tiene en cuenta el próximo reinicio registrado de cada ventana de cuota.",
+      "demand": "Demanda estimada",
+      "covered": "Cobertura estimada",
+      "statusCovered": "Puede cubrirse con la cuota conocida",
+      "statusUnknown": "Cuota futura desconocida",
+      "statusGap": "Déficit estimado",
+      "todaySlots": "Hoy por franja horaria",
+      "needHistory": "Para estimar la demanda y la cobertura hacen falta más datos de consumo atribuible a cuentas Pro y cambios observados en ambas ventanas de cuota.",
+      "needQuota": "No hay lecturas actuales de las cuotas de 5 horas ni de las semanales de las cuentas Pro.",
+      "failed": "No se pudieron cargar los datos del pronóstico de cuota.",
+      "splits": "Contribución estimada por cuenta",
+      "resets": "Reinicios registrados",
+      "missingAccounts": "No se pudieron confirmar algunas ventanas de cuota de las cuentas.",
+      "shortReset": "Reinicio de la cuota de 5 horas"
     }
   },
   "t3code": {
@@ -10184,15 +10645,143 @@
       "searchAccountsPlaceholder": "Buscar cuentas de {{platform}}...",
       "goAddSourceAccount": "Añadir en {{platform}}",
       "emptyPoolDesc": "Añada primero una cuenta en la página de {{platform}} para usarla en T3 Code."
+    },
+    "usageStats": {
+      "tab": "Uso de tokens",
+      "title": "Uso",
+      "instance": "Instancia T3",
+      "provider": "Proveedor",
+      "allProviders": "Todos los proveedores",
+      "sourceScope": "Ámbito de origen",
+      "scopeAll": "Todas las fuentes",
+      "scopeT3Only": "Solo directorio T3",
+      "rangeLabel": "Rango de tiempo",
+      "metricLabel": "Métrica",
+      "range": {
+        "24h": "24 h",
+        "7d": "7 días",
+        "30d": "30 días",
+        "90d": "90 días"
+      },
+      "metric": {
+        "cost": "Costo",
+        "tokens": "Tókens"
+      },
+      "offlineCachedNotice": "T3 Code está desconectado; se muestra la última instantánea sincronizada ({{time}}).",
+      "startT3": "Iniciar T3 Code",
+      "malformedNotice": "Se omitieron {{count}} registros de uso con formato inválido o inconsistente; los totales pueden estar incompletos.",
+      "accessRequestNotice": "El permiso de lectura de uso no está habilitado en T3 Code para: {{providers}}. Pulsa Cmd+U o abre los ajustes de T3 Code.",
+      "openT3ForAuth": "Abrir T3 Code",
+      "loadingTitle": "Cargando estadísticas de uso desde T3 Code…",
+      "emptyTitle": "Sin datos de uso disponibles",
+      "emptyDesc": "Verifica que el permiso de uso esté habilitado en T3 Code y vuelve a actualizar.",
+      "notRunningTitle": "T3 Code no está en ejecución",
+      "notRunningDesc": "Inicia T3 Code para sincronizar el consumo multiproveedor de tokens y costos API estimados con caché sin conexión.",
+      "heroSub": "{{sessions}} sesiones · Estimación API",
+      "sessionsCount": "{{count}} sesiones",
+      "shareLine": "{{share}} del total · {{secondary}}",
+      "chart": {
+        "hourlyCost": "Costo por hora",
+        "hourlyTokens": "Tokens por hora",
+        "dailyCost": "Costo diario",
+        "dailyTokens": "Tokens diarios",
+        "empty": "No hay registros en el período seleccionado"
+      },
+      "totals": {
+        "title": "Totales",
+        "processedTokens": "Tokens procesados",
+        "cachedInput": "Entrada en caché",
+        "uncachedInput": "Entrada sin caché",
+        "output": "Salida",
+        "cacheSavings": "Ahorro de caché"
+      },
+      "share": {
+        "costByType": "Costo por tipo",
+        "tokensByType": "Tokens por tipo",
+        "costBySpeed": "Costo por velocidad",
+        "input": "Entrada",
+        "cacheRead": "Lectura caché",
+        "cacheWrite": "Escritura caché",
+        "output": "Salida",
+        "reasoning": "Razonamiento",
+        "other": "Otros"
+      },
+      "speed": {
+        "standard": "Estándar",
+        "fast": "Rápido",
+        "ultrafast": "Ultrarrápido",
+        "premium": "Recargo {{amount}}"
+      },
+      "details": {
+        "title": "Desglose",
+        "byModel": "Modelos",
+        "byDay": "Días",
+        "share": "Proporción"
+      }
     }
   },
   "antigravity": {
+    "ssh": {
+      "description": "Al cambiar de cuenta de Antigravity, sincroniza la cuenta con los hosts SSH conectados que hayas seleccionado.",
+      "configured": "Hosts configurados: {{count}}",
+      "modalHint": "Elige los hosts SSH que quieras sincronizar al cambiar de cuenta de Antigravity.",
+      "hosts": "Hosts SSH",
+      "selected": "Seleccionados: {{count}}",
+      "noHosts": "No se encontraron hosts SSH de Antigravity conectados.",
+      "offlineHint": "Se conserva la configuración de los hosts desconectados. Tras reconectarlos, podrán sincronizarse en el próximo cambio de cuenta.",
+      "confirmAgain": "Volver a confirmar",
+      "limit": "Puedes seleccionar hasta {{count}} hosts.",
+      "loadFailed": "No se pudo cargar la configuración de sincronización SSH.",
+      "discoveryFailed": "No se pudieron comprobar las conexiones SSH. Actualiza la lista e inténtalo de nuevo.",
+      "saveFailed": "No se pudo guardar la configuración de sincronización SSH.",
+      "stale": "La configuración ha cambiado. Vuelve a abrir esta ventana.",
+      "targetChanged": "No se pudo verificar un host seleccionado. Actualiza la lista y confirma su identidad.",
+      "synced": "Hosts SSH sincronizados: {{count}}",
+      "restartHint": "El servicio de Antigravity se reiniciará en cada host seleccionado. Es posible que se interrumpan los agentes y terminales activos.",
+      "failed": "No se pudo confirmar el cambio de cuenta por SSH. Comprueba la ventana SSH antes de volver a intentarlo.",
+      "status": {
+        "offline": "Desconectado",
+        "changed": "Identidad modificada",
+        "unverified": "No se pudo verificar la identidad"
+      },
+      "outcome": {
+        "reconnect": "Se actualizaron las credenciales de {{host}}. Vuelve a conectar desde su ventana SSH.",
+        "unverified": "Se actualizaron las credenciales de {{host}}. Comprueba la cuenta en su ventana SSH.",
+        "manualSignIn": "Inicia sesión con la cuenta de Google seleccionada en la ventana SSH de {{host}}.",
+        "incompatible": "No se pudo confirmar que el servicio de Antigravity en {{host}} admita el cambio automático de cuenta.",
+        "busy": "El servicio de Antigravity en {{host}} está ocupado. Inténtalo de nuevo en breve.",
+        "unavailable": "No se pudo confirmar la conexión activa con {{host}}. Comprueba su ventana SSH y vuelve a intentarlo.",
+        "failed": "No se pudo confirmar el cambio de cuenta en {{host}}. Comprueba su ventana SSH antes de volver a intentarlo.",
+        "offline": "Se omitió {{host}} porque está desconectado.",
+        "identityChanged": "La identidad de {{host}} ha cambiado o no se pudo verificar. Vuelve a confirmarla en la configuración de sincronización SSH.",
+        "interrupted": "Se interrumpió la sincronización con {{host}}. Comprueba su ventana SSH.",
+        "cancelled": "Se canceló la sincronización con {{host}}."
+      }
+    },
     "proxy": {
       "followHint": "Usa el proxy global de Ajustes; si está desactivado, se usa la red predeterminada.",
       "independentHint": "Se aplica solo a esta cuenta y tiene prioridad sobre el proxy global.",
-      "invalidUrl": "URL de proxy no compatible. Solo se admiten http, https, socks5 y socks5h.",
+      "quotaHint": "Al guardar, la siguiente actualización de cuota usará este proxy.",
+      "sourceLabel": "Tipo de salida",
+      "sourceResource": "Nodo de recurso",
+      "sourceDirect": "Dirección directa",
+      "directHint": "Admite HTTP, HTTPS, SOCKS5 y SOCKS5H con usuario y contraseña opcionales. Las credenciales se cifran y nunca se muestran en la lista de cuentas.",
+      "directAuthSaved": "Las credenciales están guardadas. Deja el usuario y la contraseña en blanco para conservarlas.",
+      "directAuthRequired": "Se requiere un nombre de usuario cuando se indica una contraseña.",
+      "entryUnavailable": "No se pudo iniciar la entrada de proxy local; se conservó la configuración anterior. Inténtalo más tarde o reinicia Cockpit.",
+      "showPassword": "Mostrar contraseña",
+      "hidePassword": "Ocultar contraseña",
+      "authBadge": "Con autenticación",
+      "legacyNotice": "Esta cuenta aún usa una URL de proxy antigua que solo afecta a las CLI que leen variables de entorno.",
+      "legacyMigrate": "Usar dirección directa",
+      "invalidUrl": "Dirección de proxy no válida. Solo se admiten http, https, socks5 y socks5h, y se requieren host y puerto.",
       "restartHint": "Reinicia Antigravity tras la primera vinculación, al borrarla o al cambiar de cuenta. Los fallos del proxy nunca recurren a conexiones directas.",
       "hostHint": "Mantén Cockpit abierto. Tras reiniciarlo, inicia de nuevo el cliente desde Cockpit para restaurar su entrada de proxy."
     }
+  },
+  "usageEditorial": {
+    "tokensByType": "Tokens por tipo",
+    "uncachedInput": "Entrada sin caché",
+    "other": "Otros"
   }
 }

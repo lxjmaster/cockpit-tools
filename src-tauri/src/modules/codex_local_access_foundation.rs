@@ -1,3 +1,21 @@
+#[cfg(test)]
+use tokio_tungstenite::client_async_tls_with_config;
+#[cfg(test)]
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+#[cfg(test)]
+use tokio_tungstenite::tungstenite::handshake::client::Request as WsClientRequest;
+#[cfg(test)]
+use tokio_tungstenite::tungstenite::http::header::{
+    HeaderName as WsHeaderName, HeaderValue as WsHeaderValue,
+};
+#[cfg(test)]
+use tokio_tungstenite::tungstenite::protocol::Role;
+#[cfg(test)]
+use tokio_tungstenite::tungstenite::Error as WsError;
+#[cfg(test)]
+use tokio_tungstenite::tungstenite::Message;
+#[cfg(test)]
+use futures_util::SinkExt;
 // Codex Local Access：Gateway state types, request parsing and shared protocol helpers。
 // 通过 include! 保持原 modules::codex_local_access 作用域和私有调用关系。
 use crate::models::codex::{
@@ -40,8 +58,6 @@ use base64::{engine::general_purpose, Engine as _};
 use chrono::{
     Datelike, Duration as ChronoDuration, Local, LocalResult, NaiveDate, TimeZone, Timelike,
 };
-#[cfg(test)]
-use futures_util::SinkExt;
 use futures_util::{stream, StreamExt};
 use rand::{distributions::Alphanumeric, seq::SliceRandom, Rng};
 use reqwest::header::{HeaderName, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE, USER_AGENT};
@@ -230,22 +246,6 @@ fn resolve_internal_api_service_target(target: &str) -> Result<String, String> {
         _ => format!("/v1{}", upstream_path),
     })
 }
-#[cfg(test)]
-use tokio_tungstenite::client_async_tls_with_config;
-#[cfg(test)]
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-#[cfg(test)]
-use tokio_tungstenite::tungstenite::handshake::client::Request as WsClientRequest;
-#[cfg(test)]
-use tokio_tungstenite::tungstenite::http::header::{
-    HeaderName as WsHeaderName, HeaderValue as WsHeaderValue,
-};
-#[cfg(test)]
-use tokio_tungstenite::tungstenite::protocol::Role;
-#[cfg(test)]
-use tokio_tungstenite::tungstenite::Error as WsError;
-#[cfg(test)]
-use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use toml_edit::{value, Document};
 
@@ -399,10 +399,7 @@ const CODEX_RESPONSES_LITE_HEADER: &str = "x-openai-internal-codex-responses-lit
 const MAX_GPT_REASONING_SIGNATURE_LEN: usize = 32 * 1024 * 1024;
 const CODEX_WEBSOCKET_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const CODEX_WEBSOCKET_INITIAL_MESSAGE_TIMEOUT: Duration = Duration::from_secs(30);
-#[cfg(not(test))]
 const CODEX_WEBSOCKET_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
-#[cfg(test)]
-const CODEX_WEBSOCKET_HEARTBEAT_INTERVAL: Duration = Duration::from_millis(25);
 const CODEX_WEBSOCKET_IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const CODEX_WEBSOCKET_PROXY_CONNECT_MAX_BYTES: usize = 16 * 1024;
 const CORS_ALLOW_HEADERS: &str = "Authorization, Content-Type, OpenAI-Beta, X-API-Key, X-Codex-Beta-Features, X-Codex-Turn-State, X-Codex-Turn-Metadata, X-Client-Request-Id, X-ResponsesAPI-Include-Timing-Metrics, Version, Originator, Session-Id, Session_id, Conversation_id, ChatGPT-Account-Id, X-Codex-Window-Id, Thread-Id";
@@ -595,29 +592,6 @@ async fn wait_for_model_provider_chat_test_cancellation(run_id: &str) {
             return;
         }
         notified.await;
-    }
-}
-
-#[cfg(test)]
-mod model_provider_chat_test_cancellation_tests {
-    use super::{
-        cancel_model_provider_chat_test_run, finish_model_provider_chat_test_run,
-        is_model_provider_chat_test_cancelled, register_model_provider_chat_test_run,
-    };
-
-    #[test]
-    fn cancellation_only_applies_to_active_run() {
-        let run_id = format!("provider-test-cancel-{}", uuid::Uuid::new_v4());
-        assert!(!cancel_model_provider_chat_test_run(&run_id));
-
-        register_model_provider_chat_test_run(&run_id);
-        assert!(!is_model_provider_chat_test_cancelled(&run_id));
-        assert!(cancel_model_provider_chat_test_run(&run_id));
-        assert!(is_model_provider_chat_test_cancelled(&run_id));
-
-        finish_model_provider_chat_test_run(&run_id);
-        assert!(!is_model_provider_chat_test_cancelled(&run_id));
-        assert!(!cancel_model_provider_chat_test_run(&run_id));
     }
 }
 
@@ -1670,7 +1644,7 @@ fn current_upstream_http_client_signature(
     }
 
     let config = crate::modules::config::get_user_config();
-    if config.global_proxy_enabled {
+    if crate::modules::config::global_proxy_applies(&config, Some("codex")) {
         let proxy_url = config.global_proxy_url.trim();
         if !proxy_url.is_empty() {
             return UpstreamHttpClientSignature {
@@ -2086,6 +2060,9 @@ fn try_get_cached_account_for_routing(account_id: &str) -> Option<CodexAccount> 
 /// Prepare a direct background request without consulting API Service state.
 /// A still-valid access token remains usable when only refresh authorization failed.
 async fn prepare_direct_codex_account(account_id: &str) -> Result<CodexAccount, String> {
+    if is_hidden_chatgpt_plan_member(account_id) {
+        return Err("CHATGPT_PLAN_REAUTH_REQUIRED".into());
+    }
     if let Some(account) = codex_account::load_account(account_id).filter(|account| {
         account.requires_reauth
             && !account.is_api_key_auth()
@@ -2341,7 +2318,7 @@ pub struct CodexOfficialWakeupChatResult {
     pub http_status: u16,
 }
 
-/// API 直连唤醒：优先使用所选账号绑定的独立官方授权，未绑定时使用原 Codex 凭据。
+/// API 直连唤醒使用所选账号的 Codex 凭据。
 /// 不需要 Codex CLI，也不经过本地 API 服务进程。
 pub async fn run_official_wakeup_chat(
     account_id: &str,

@@ -1,9 +1,10 @@
+import { findCodexModelProviderAccountIds, findCodexModelProviderForAccount } from '../services/codexModelProviderService';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
 import ts from 'typescript';
-import { buildCodexModelProviderAccountSnapshot, findCodexAccountsReferencingModelProvider, mergeCodexModelProviderCredentialInput } from '../utils/codexModelProviderAccountSync';
+import { buildCodexModelProviderAccountSnapshot, mergeCodexModelProviderCredentialInput } from '../utils/codexModelProviderAccountSync';
 import { contextWindowDraftsFromRecord, parseContextWindowDrafts } from '../utils/codexModelContextWindows';
 import { resolveCodexModelProviderForApiKey } from '../utils/codexModelProviderKeyConfig';
 import { resolveCodexProviderCapabilityProfile } from '../utils/codexProviderGateway';
@@ -58,7 +59,7 @@ function harness() {
     validateApiKeyCredentialInputs: () => ({ ok: true, apiKey: 'sk-test', apiBaseUrl: account.api_base_url }),
     buildApiProviderPayload: () => ({ apiProviderMode: 'custom', apiProviderId: 'provider', apiProviderName: 'Relay',
       apiWireApi: 'responses', apiSupportsWebsockets: true }),
-    buildCodexModelProviderAccountSnapshot, findCodexAccountsReferencingModelProvider, mergeCodexModelProviderCredentialInput,
+    buildCodexModelProviderAccountSnapshot, findCodexModelProviderAccountIds, findCodexModelProviderForAccount, mergeCodexModelProviderCredentialInput,
     parseContextWindowDrafts, resolveCodexModelProviderForApiKey, contextWindowDraftsFromRecord, isSameHttpBaseUrl: (a: string, b: string) => a === b,
     isRelayApiProviderTemplateId: () => false, resolveManagedProviderIdForAccount: () => 'provider',
     upsertCodexModelProviderFromCredential: async (input: any) => {

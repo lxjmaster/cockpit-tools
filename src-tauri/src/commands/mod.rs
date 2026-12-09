@@ -1,9 +1,16 @@
 pub mod account;
 pub(crate) mod cli_launch_path;
+pub(crate) mod desktop_cli;
 pub mod announcement;
+pub mod antigravity_cli_install;
 pub mod antigravity_legacy_instance;
 pub mod antigravity_proxy;
+pub mod platform_account_proxy;
 pub mod antigravity_token_usage;
+#[cfg(target_os = "macos")]
+pub mod gemini_desktop;
+#[cfg(target_os = "macos")]
+pub mod gemini_desktop_accounts;
 pub mod claude;
 pub mod claude_instance;
 pub mod codebuddy;
@@ -36,6 +43,7 @@ pub mod grok_instance;
 pub mod group;
 pub mod import;
 pub mod instance;
+pub mod jetbrains;
 pub mod instance_storage_cleanup;
 pub mod kiro;
 pub mod kiro_instance;

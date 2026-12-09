@@ -1,117 +1,164 @@
 import assert from "node:assert/strict";
-import test from "node:test";
-import { deferred, loadHookModule, settlePromises } from "../../../tests/helpers/reactHookHarness";
-import type { CodexAccount } from "../../types/codex";
-import zhCN from "../../locales/zh-CN.json";
+import test, { type TestContext } from "node:test";
+import { loadHookModule, settlePromises } from "../../../tests/helpers/reactHookHarness";
 import * as chart from "./codexQuotaHistoryChart";
 
-type Element = { type: unknown; props: Record<string, any> };
-function elements(value: unknown): Element[] {
-  if (Array.isArray(value)) return value.flatMap(elements);
-  if (!value || typeof value !== "object" || !("props" in value)) return [];
-  const element = value as Element;
-  return [element, ...elements(element.props.children)];
+function localMidnight(day: number) {
+  return new Date(2026, 11, day).getTime();
 }
 
-test("the quota page queries its selected account, date and minute interval and discards stale responses", async (context) => {
-  context.mock.timers.enable({ apis: ["setTimeout"] });
-  const Dropdown = () => null;
-  const Details = () => null;
-  const jobs: { args: { accountId: string; from: number; to: number; intervalMinutes: number }; result: ReturnType<typeof deferred<chart.QuotaHistory>> }[] = [];
-  let recorded: ((event: { payload: string[] }) => void) | undefined;
-  const refreshed: string[] = [];
-  const account = (id: string) => ({ id, email: id, created_at: 1 } as CodexAccount);
-  const currentAccount = account("b");
-  const h = loadHookModule(new URL("./CodexQuotaHistoryPage.tsx", import.meta.url), {
-    "@tauri-apps/api/core": { invoke(name: string, args: typeof jobs[number]["args"]) {
-      if (name === "codex_quota_history_settings") return Promise.resolve({ defaultAccountId: "a" });
-      assert.equal(name, "get_codex_quota_history");
-      const result = deferred<chart.QuotaHistory>();
-      jobs.push({ args, result });
-      return result.promise;
-    } },
-    "react-i18next": { useTranslation: () => ({
-      t: (key: string) => key.split(".").reduce<unknown>((value, part) =>
-        (value as Record<string, unknown> | undefined)?.[part], zhCN) ?? key,
-      i18n: { language: "zh-CN" },
-    }) },
-    "../SingleSelectDropdown": { SingleSelectDropdown: Dropdown },
-    "./CodexQuotaHistoryDetails": { CodexQuotaHistoryDetails: Details },
-    "./CodexQuotaHistorySettings": { CodexQuotaHistorySettings: () => null },
-    "./CodexAccountPlanBadge": { CodexAccountPlanBadge: "planBadge" },
-    "../../stores/useCodexAccountStore": { useCodexAccountStore: (select: (state: unknown) => unknown) =>
-      select({ currentAccount, refreshQuota: async (id: string) => { refreshed.push(id); } }) },
+function renderHistory(t: TestContext, now = localMidnight(7) - 2_000) {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now });
+  const window = Object.assign(new EventTarget(), { setTimeout, clearTimeout });
+  const document = Object.assign(new EventTarget(), { visibilityState: "visible" });
+  const queries: { from: number; to: number }[] = [];
+  const listeners = new Map<string, (event: { payload: string[] }) => void>();
+  const calendar = {};
+  let refreshes = 0;
+  const page = loadHookModule(new URL("./CodexQuotaHistoryPage.tsx", import.meta.url), {
+    "@tauri-apps/api/core": {
+      invoke: async (command: string, range: { from: number; to: number }) => {
+        if (command === "codex_quota_history_settings") return { defaultAccountId: null };
+        assert.equal(command, "get_codex_quota_history");
+        queries.push({ from: range.from, to: range.to });
+        return { points: [] };
+      },
+    },
+    "react-i18next": { useTranslation: () => ({ t: (key: string) => key, i18n: { language: "en" } }) },
+    "../SingleSelectDropdown": {},
+    "./CodexQuotaHistoryDetails": {},
+    "./CodexQuotaHistorySettings": {},
+    "./CodexAccountPlanBadge": {},
+    "../../hooks/useLocalCalendarRollover": calendar,
+    "../../stores/useCodexAccountStore": {
+      useCodexAccountStore: (select: (store: { refreshQuota: () => Promise<void> }) => unknown) =>
+        select({ refreshQuota: async () => { refreshes++; } }),
+    },
     "../../types/codex": { isCodexApiKeyAccount: () => false },
-    "../../utils/tauriEventListener": { subscribeTauriEvent(name: string, listener: typeof recorded) {
-      if (name === "codex:quota-history-cleaned" || name === "codex:quota-history-settings-changed") return () => {};
-      assert.equal(name, "codex:quota-history-recorded");
-      recorded = listener;
-      return () => { recorded = undefined; };
-    } },
+    "../../utils/tauriEventListener": {
+      subscribeTauriEvent: (name: string, callback: (event: { payload: string[] }) => void) => {
+        listeners.set(name, callback);
+        return () => { listeners.delete(name); };
+      },
+    },
     "./codexQuotaHistoryChart": chart,
-  });
-  h.render(() => h.exports.CodexQuotaHistoryPage({ accounts: [account("a"), currentAccount], resolveDisplayName: (a: CodexAccount) => a.email }));
-  const node = (selector: (node: Element) => boolean) => {
-    const result = elements(h.flush()).find(selector);
-    assert.ok(result);
-    return result;
+  }, { Date });
+  Object.assign(calendar, loadHookModule(
+    new URL("../../hooks/useLocalCalendarRollover.ts", import.meta.url),
+    { react: page.hooks }, { window, document, Date },
+  ).exports);
+  page.render(() => page.exports.CodexQuotaHistoryPage({
+    accounts: [{ id: "fixture", created_at: 1 }],
+    resolveDisplayName: () => "Fixture",
+  }));
+  t.after(page.unmount);
+
+  function findButton(node: any, label: string): any {
+    if (Array.isArray(node)) return node.map((child) => findButton(child, label)).find(Boolean);
+    if (node?.type === "button" && node.props["aria-label"] === label) return node;
+    return node?.props?.children && findButton(node.props.children, label);
+  }
+
+  return {
+    queries, window, document,
+    latestQuery: () => queries[queries.length - 1],
+    async advance(ms: number) {
+      t.mock.timers.tick(ms);
+      await settlePromises();
+      page.flush();
+    },
+    emit(name: string, payload: string[] = []) {
+      const handle = listeners.get(name);
+      assert.ok(handle);
+      handle({ payload });
+    },
+    press(label: string) {
+      const button = findButton(page.flush(), label);
+      assert.ok(button);
+      button.props.onClick();
+      page.flush();
+    },
+    refreshCount: () => refreshes,
   };
-  await settlePromises();
-  h.flush();
-  context.mock.timers.tick(100);
-  assert.equal(jobs[0].args.accountId, "a");
-  assert.equal(node((el) => el.type === Dropdown).props.options[0].badge.type, "planBadge");
-  assert.deepEqual(elements(h.flush()).filter((el) => el.type === "button" && "aria-pressed" in el.props)
-    .map((el) => el.props.children), ["图表", "明细", "日", "周", "月", "自定义"]);
-  node((el) => el.type === Dropdown).props.onChange("b");
-  node((el) => el.type === "input").props.onChange({ target: { value: "7" } });
-  node((el) => el.type === "button" && el.props.children === "周").props.onClick();
-  h.flush();
-  context.mock.timers.tick(100);
-  const week = chart.quotaHistoryDateRange("thisWeek", 0);
-  assert.deepEqual({ ...jobs[1].args }, { accountId: "b", intervalMinutes: 7, ...week });
-  jobs[0].result.resolve({ points: [], shortConsumed: null, weeklyConsumed: null, intervalMinutes: 5 });
-  await settlePromises();
-  node((el) => el.props.role === "status");
-  const points = [{ observedAt: 8, bucketStart: 0, shortRemaining: 90, weeklyRemaining: 80 }];
-  const history = { points, shortConsumed: null, weeklyConsumed: 11, intervalMinutes: 7 };
-  jobs[1].result.resolve(history);
-  await settlePromises();
-  node((el) => el.type === "button" && el.props.children === "明细").props.onClick();
-  const details = node((el) => el.type === Details);
-  assert.equal(details.props.history, history);
-  assert.equal(node((el) => el.type === Dropdown).props.value, "b");
-  assert.equal(node((el) => el.type === "input").props.value, "7");
-  assert.equal(node((el) => el.type === "button" && el.props.children === "周").props["aria-pressed"], true);
-  assert.equal(jobs.length, 2);
-  recorded?.({ payload: ["a"] });
-  context.mock.timers.tick(250);
-  assert.equal(jobs.length, 2);
-  recorded?.({ payload: ["b"] });
-  context.mock.timers.tick(250);
-  assert.equal(jobs.length, 3);
-  node((el) => el.props["aria-label"] === zhCN.common.refresh).props.onClick();
-  await settlePromises();
-  assert.deepEqual(refreshed, ["b"]);
-  node((el) => el.type === "button" && el.props.children === "自定义").props.onClick();
-  const changeDate = (value: string, index: number) => {
-    elements(h.flush()).filter((el) => el.props.type === "date")[index].props.onChange({ target: { value } });
-  };
-  changeDate("2026-02-01", 0);
-  changeDate("2026-01-31", 1);
-  assert.equal(node((el) => el.props.type === "submit").props.disabled, true);
-  changeDate("2026-02-01", 1);
-  assert.equal(node((el) => el.props.type === "submit").props.disabled, false);
-  const submit = () => node((el) => el.type === "form").props.onSubmit({ preventDefault() {} });
-  submit();
-  h.flush();
-  context.mock.timers.tick(100);
-  assert.deepEqual({ ...jobs[jobs.length - 1].args }, {
-    accountId: "b", intervalMinutes: 7,
-    from: new Date(2026, 1, 1).getTime(), to: new Date(2026, 1, 2).getTime(),
+}
+
+test("the open daily quota history fetches the new day at local midnight", async (t) => {
+  const page = renderHistory(t);
+  await page.advance(100);
+  assert.deepEqual(page.queries, [{ from: localMidnight(6), to: localMidnight(7) }]);
+
+  await page.advance(1_900);
+  await page.advance(100);
+  assert.deepEqual(page.latestQuery(), { from: localMidnight(7), to: localMidnight(8) });
+
+  page.emit("codex:quota-history-recorded", ["fixture"]);
+  await page.advance(250);
+  assert.equal(page.queries.length, 3);
+  assert.deepEqual(page.queries[2], { from: localMidnight(7), to: localMidnight(8) });
+});
+
+test("a browsed date stays selected across midnight, foregrounding, and refresh", async (t) => {
+  const page = renderHistory(t);
+  await page.advance(100);
+  page.press("pagination.prev");
+  await page.advance(100);
+  const browsedRange = { from: localMidnight(5), to: localMidnight(6) };
+  assert.deepEqual(page.latestQuery(), browsedRange);
+
+  await page.advance(1_800);
+  page.window.dispatchEvent(new Event("focus"));
+  page.document.dispatchEvent(new Event("visibilitychange"));
+  page.emit("codex:quota-history-recorded", ["fixture"]);
+  await page.advance(250);
+  assert.equal(page.queries.length, 2);
+
+  page.emit("codex:quota-history-cleaned");
+  await page.advance(250);
+  assert.equal(page.queries.length, 3);
+  assert.deepEqual(page.latestQuery(), browsedRange);
+
+  page.press("common.refresh");
+  await page.advance(100);
+  assert.equal(page.queries.length, 4);
+  assert.deepEqual(page.latestQuery(), browsedRange);
+  assert.equal(page.refreshCount(), 0);
+
+  page.press("pagination.next");
+  await page.advance(100);
+  assert.deepEqual(page.latestQuery(), { from: localMidnight(6), to: localMidnight(7) });
+  page.press("pagination.next");
+  await page.advance(100);
+  assert.deepEqual(page.latestQuery(), { from: localMidnight(7), to: localMidnight(8) });
+});
+
+test("adjacent quota history ranges meet where daylight saving skips midnight", async (t) => {
+  const previousTimeZone = process.env.TZ;
+  process.env.TZ = "America/Santiago";
+  t.after(() => {
+    if (previousTimeZone === undefined) delete process.env.TZ;
+    else process.env.TZ = previousTimeZone;
   });
-  node((el) => el.props["aria-label"] === zhCN.common.refresh).props.onClick();
-  await settlePromises();
-  assert.deepEqual(refreshed, ["b"]);
-  h.unmount();
+  const midnight = Date.parse("2026-09-05T04:00:00Z");
+  const skippedMidnight = Date.parse("2026-09-06T04:00:00Z");
+  const followingMidnight = Date.parse("2026-09-07T03:00:00Z");
+  const end = Date.parse("2026-09-08T03:00:00Z");
+  const transitionDay = { from: skippedMidnight, to: followingMidnight };
+  const page = renderHistory(t, followingMidnight + 1_000);
+  await page.advance(100);
+  assert.deepEqual(page.latestQuery(), { from: followingMidnight, to: end });
+
+  page.press("pagination.prev");
+  await page.advance(100);
+  assert.deepEqual(page.latestQuery(), transitionDay);
+  page.press("pagination.prev");
+  await page.advance(100);
+  assert.deepEqual(page.latestQuery(), { from: midnight, to: skippedMidnight });
+  page.press("pagination.next");
+  await page.advance(100);
+  assert.deepEqual(page.latestQuery(), transitionDay);
+  page.press("pagination.next");
+  await page.advance(100);
+  assert.deepEqual(page.latestQuery(), { from: followingMidnight, to: end });
+
+  assert.deepEqual(chart.quotaHistoryCustomRange("2026-09-06", "2026-09-06"), transitionDay);
 });

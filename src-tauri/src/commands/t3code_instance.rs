@@ -54,20 +54,24 @@ pub async fn t3code_get_instance_defaults() -> Result<modules::instance::Instanc
 
 #[tauri::command]
 pub async fn t3code_list_instances() -> Result<Vec<InstanceProfileView>, String> {
-    let store = modules::t3code_instance::load_instance_store()?;
-    let mut values: Vec<InstanceProfileView> = store
-        .instances
-        .into_iter()
-        .map(|profile| {
-            let pid = modules::t3code_instance::resolve_pid(
-                Some(Path::new(&profile.user_data_dir)),
-                profile.last_pid,
-            );
-            to_view(profile, pid)
-        })
-        .collect();
-    values.push(default_view()?);
-    Ok(values)
+    tokio::task::spawn_blocking(|| {
+        let store = modules::t3code_instance::load_instance_store()?;
+        let mut values: Vec<InstanceProfileView> = store
+            .instances
+            .into_iter()
+            .map(|profile| {
+                let pid = modules::t3code_instance::resolve_pid(
+                    Some(Path::new(&profile.user_data_dir)),
+                    profile.last_pid,
+                );
+                to_view(profile, pid)
+            })
+            .collect();
+        values.push(default_view()?);
+        Ok(values)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -156,7 +160,7 @@ pub async fn t3code_start_instance(instance_id: String) -> Result<InstanceProfil
         .await
         .map_err(|error| error.to_string())??;
 
-    modules::t3code_provider_bindings::prepare_before_t3_launch(Some(&instance_id)).await;
+    modules::t3code_provider_bindings::prepare_before_t3_launch(Some(&instance_id)).await?;
 
     tokio::task::spawn_blocking(move || launch_after_prepare(&instance_id))
         .await
@@ -170,8 +174,7 @@ fn stop_and_inject_before_start(instance_id: &str) -> Result<(), String> {
         if let Some(pid) = modules::t3code_instance::resolve_pid(None, settings.last_pid) {
             modules::process::close_pid(pid, 20)?;
         }
-        inject_bound_account(None, settings.bind_account_id.as_deref())?;
-        return Ok(());
+        return inject_bound_account(None, settings.bind_account_id.as_deref());
     }
 
     let store = modules::t3code_instance::load_instance_store()?;

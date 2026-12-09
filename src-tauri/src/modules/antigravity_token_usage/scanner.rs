@@ -36,7 +36,7 @@ use super::models::{
     canonicalize_model_id, format_model_display_name, is_builtin_enum_u64, resolve_model_info,
     ModelResolutionInput, ResolvedModelInfo,
 };
-use super::pricing::estimate_exact_cost_usd;
+use super::pricing::estimate_exact_cost_usd_at;
 use super::protobuf::{
     estimate_tokens_from_bytes, extract_readable_utf8_bytes, format_utc_ms, format_utc_secs_nanos,
     parse_gen_metadata_proto, parse_gen_metadata_slim, parse_step_metadata_proto,
@@ -419,15 +419,20 @@ fn normalize_single_workspace_uri(raw_uri: &str) -> (String, String) {
         return (String::new(), String::new());
     }
 
-    if uri.len() >= 7 && uri[..7].eq_ignore_ascii_case("file://") {
+    if uri
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file://"))
+    {
         let after_scheme = &uri[7..];
         let without_qf = after_scheme.split(['?', '#']).next().unwrap_or("");
-        let path_part =
-            if without_qf.len() >= 10 && without_qf[..10].eq_ignore_ascii_case("localhost/") {
-                &without_qf[9..]
-            } else {
-                without_qf
-            };
+        let path_part = if without_qf
+            .get(..10)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("localhost/"))
+        {
+            &without_qf[9..]
+        } else {
+            without_qf
+        };
 
         if path_part.starts_with('/') {
             let decoded = percent_decode_utf8(path_part);
@@ -1175,6 +1180,63 @@ fn value_ref_to_usize(val: ValueRef<'_>) -> usize {
     }
 }
 
+fn other_antigravity_root(data_dir: &Path) -> Option<PathBuf> {
+    let name = data_dir.file_name()?.to_str()?;
+    let sibling = if name.eq_ignore_ascii_case("antigravity") {
+        "antigravity-cli"
+    } else if name.eq_ignore_ascii_case("antigravity-cli") {
+        "antigravity"
+    } else {
+        return None;
+    };
+    Some(data_dir.parent()?.join(sibling))
+}
+
+/// Only IDs without local artifacts require checking the companion directory.
+/// An index-only entry with no known owner remains visible.
+fn foreign_summary_ids(root: &Path, candidates: &HashSet<&str>) -> HashSet<String> {
+    let mut found = HashSet::new();
+    if candidates.is_empty() {
+        return found;
+    }
+    if let Ok(entries) = std::fs::read_dir(root.join("conversations")) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if let Some(id) = name.to_str().and_then(|name| name.strip_suffix(".db")) {
+                if candidates.contains(id) && entry.file_type().is_ok_and(|kind| kind.is_file()) {
+                    found.insert(id.to_owned());
+                }
+            }
+        }
+    }
+    for (directory, artifacts) in [
+        (
+            root.join("brain"),
+            &[".system_generated/logs/transcript.jsonl"][..],
+        ),
+        (
+            root.join(".token-monitor/rpc-cache/v1"),
+            &["usage.jsonl", "manifest.json"][..],
+        ),
+    ] {
+        if let Ok(entries) = std::fs::read_dir(directory) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let Some(id) = name.to_str() else { continue };
+                if candidates.contains(id)
+                    && !found.contains(id)
+                    && artifacts
+                        .iter()
+                        .any(|name| entry.path().join(name).is_file())
+                {
+                    found.insert(id.to_owned());
+                }
+            }
+        }
+    }
+    found
+}
+
 fn read_conversation_summaries_db(db_path: &Path) -> Result<HashMap<String, SummaryDbRow>, String> {
     let conn = open_sqlite_readonly(db_path).map_err(|e| e.to_string())?;
     let mut out = HashMap::new();
@@ -1848,11 +1910,11 @@ pub fn build_conversation_detail(
         .copied()
         .ok_or_else(|| format!("Conversation not found: {conversation_id}"))?;
     let conv = &scan.conversations[idx];
-    let effective_root = if conv.summary.client_source == ClientSourceKind::Cli {
-        scan.cli_data_dir.as_deref().unwrap_or(&scan.data_dir)
-    } else {
-        scan.data_dir.as_path()
-    };
+    let effective_root = scan
+        .companion_data_dirs
+        .get(conversation_id)
+        .map(AsRef::as_ref)
+        .unwrap_or(&scan.data_dir);
 
     let db_path = effective_root
         .join("conversations")
@@ -1911,8 +1973,9 @@ pub fn build_conversation_detail(
                 });
             }
         }
+        let ts_ms = rt.timestamp.as_deref().and_then(parse_timestamp_ms);
         let (estimated_cost_usd, cache_savings_usd) = if rt.is_exact {
-            estimate_exact_cost_usd(&resolved.model_id, &rt.exact)
+            estimate_exact_cost_usd_at(&resolved.model_id, &rt.exact, ts_ms)
         } else {
             (0.0, 0.0)
         };
@@ -2818,7 +2881,7 @@ impl AntigravityScanner {
         (sessions, rpc_root, count, dirty)
     }
 
-    pub fn scan(&mut self, force_full: bool) -> ScanResult {
+    pub(super) fn scan(&mut self, force_full: bool, single_source: bool) -> ScanResult {
         let start = Instant::now();
         let scanned_at = format_utc_datetime(Utc::now());
         let data_dir_str = self.data_dir.to_string_lossy().to_string();
@@ -2837,10 +2900,11 @@ impl AntigravityScanner {
                     rpc_cache_sessions_found: 0,
                     brain_dirs_found: 0,
                     cli_sessions_found: 0,
+                    instance_data_dirs: Vec::new(),
                     warnings: Vec::new(),
                 },
                 data_dir: self.data_dir.clone(),
-                cli_data_dir: None,
+                companion_data_dirs: HashMap::new(),
                 dynamic_enum_map: HashMap::new(),
                 conversations: Vec::new(),
                 index_by_id: HashMap::new(),
@@ -3010,10 +3074,40 @@ impl AntigravityScanner {
         let total_db_files = db_files.len();
 
         let mut all_ids: HashSet<String> = HashSet::with_capacity(total_db_files + 64);
-        all_ids.extend(summary_rows.keys().cloned());
         all_ids.extend(db_files.keys().cloned());
         all_ids.extend(rpc_sessions.keys().cloned());
         all_ids.extend(transcript_only_files.keys().cloned());
+        let foreign_root = single_source
+            .then(|| other_antigravity_root(&self.data_dir))
+            .flatten();
+        let foreign_ids = foreign_root.map(|root| {
+            let candidates = summary_rows
+                .keys()
+                .filter(|id| !all_ids.contains(*id))
+                .map(String::as_str)
+                .collect();
+            foreign_summary_ids(&root, &candidates)
+        });
+        all_ids.extend(
+            summary_rows
+                .keys()
+                .filter(|id| {
+                    foreign_ids
+                        .as_ref()
+                        .is_none_or(|foreign| !foreign.contains(*id))
+                })
+                .cloned(),
+        );
+        let client_source = if self
+            .data_dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("antigravity-cli"))
+        {
+            ClientSourceKind::Cli
+        } else {
+            ClientSourceKind::Desktop
+        };
 
         let mut sorted_ids: Vec<String> = all_ids.into_iter().collect();
         sorted_ids.sort_unstable();
@@ -3308,6 +3402,10 @@ impl AntigravityScanner {
                     exact_turn_count += cg.exact_turn_count;
                     conv_exact.add_assign(&cg.exact);
                     slice.exact.add_assign(&cg.exact);
+                    let (c, s) =
+                        estimate_exact_cost_usd_at(&resolved.model_id, &cg.exact, cg.max_ts_ms);
+                    slice.estimated_cost_usd += c;
+                    slice.cache_savings_usd += s;
                 }
                 if cg.estimated_turn_count > 0 {
                     estimated_turn_count += cg.estimated_turn_count;
@@ -3337,11 +3435,10 @@ impl AntigravityScanner {
             let mut conv_cost_usd = 0.0f64;
             let mut conv_savings_usd = 0.0f64;
             for slice in &mut model_breakdown {
-                let (c, s) = estimate_exact_cost_usd(&slice.model_id, &slice.exact);
-                slice.estimated_cost_usd = c;
-                slice.cache_savings_usd = s;
-                conv_cost_usd += c;
-                conv_savings_usd += s;
+                slice.estimated_cost_usd = (slice.estimated_cost_usd * 10_000.0).round() / 10_000.0;
+                slice.cache_savings_usd = (slice.cache_savings_usd * 10_000.0).round() / 10_000.0;
+                conv_cost_usd += slice.estimated_cost_usd;
+                conv_savings_usd += slice.cache_savings_usd;
             }
             conv_cost_usd = (conv_cost_usd * 10_000.0).round() / 10_000.0;
             conv_savings_usd = (conv_savings_usd * 10_000.0).round() / 10_000.0;
@@ -3441,7 +3538,7 @@ impl AntigravityScanner {
                 display_title,
                 preview: sum.map(|s| s.preview.clone()).unwrap_or_default(),
                 kind,
-                client_source: ClientSourceKind::Desktop,
+                client_source,
                 has_swarm_children: swarm_coordinators.contains(id),
                 agent_name,
                 parent_conversation_id,
@@ -3545,10 +3642,11 @@ impl AntigravityScanner {
                 rpc_cache_sessions_found,
                 brain_dirs_found,
                 cli_sessions_found: 0,
+                instance_data_dirs: Vec::new(),
                 warnings,
             },
             data_dir: self.data_dir.clone(),
-            cli_data_dir: None,
+            companion_data_dirs: HashMap::new(),
             dynamic_enum_map: self.dynamic_enum_map.clone(),
             conversations,
             index_by_id,
@@ -3557,14 +3655,15 @@ impl AntigravityScanner {
 }
 
 #[cfg(test)]
-mod tests {
+mod source_tests {
     use super::*;
+    use crate::modules::antigravity_token_usage::audit::merge_companion_scan;
     use crate::modules::antigravity_token_usage::protobuf::{
         encode_bytes_field, encode_varint_field,
     };
 
     #[test]
-    fn scans_sqlite_and_rpc_without_touching_antigravity_dir() {
+    fn scans_and_merges_instance_databases_without_touching_antigravity_dirs() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let data_dir = tmp.path().join("agy-data");
         let cache_dir = tmp.path().join("cockpit-cache");
@@ -3610,7 +3709,7 @@ mod tests {
         }
 
         let mut scanner = AntigravityScanner::new(Some(data_dir.clone()), cache_dir.clone(), true);
-        let res1 = scanner.scan(false);
+        let res1 = scanner.scan(false, false);
         assert_eq!(res1.scan.total_db_files, 1);
         assert_eq!(res1.scan.cache_misses, 1);
         assert_eq!(res1.conversations.len(), 1);
@@ -3630,7 +3729,7 @@ mod tests {
 
         // Second scan hits cache and reloads cleanly from disk cache
         let mut scanner2 = AntigravityScanner::new(Some(data_dir.clone()), cache_dir.clone(), true);
-        let res2 = scanner2.scan(false);
+        let res2 = scanner2.scan(false, false);
         assert_eq!(res2.scan.cache_hits, 1);
         assert_eq!(res2.scan.cache_misses, 0);
         assert_eq!(res2.conversations[0].summary.exact.total_tokens, 5300);
@@ -3638,100 +3737,131 @@ mod tests {
         // Verify cache was written in `cache_dir` and NOT inside `data_dir`
         assert!(cache_dir.exists());
         assert!(!data_dir.join("scan-cache-v3.json").exists());
+
+        let secondary = tmp.path().join("secondary");
+        let secondary_dbs = secondary.join("conversations");
+        std::fs::create_dir_all(&secondary_dbs).unwrap();
+        std::fs::copy(&db_path, secondary_dbs.join("conv-1.db")).unwrap();
+        std::fs::copy(&db_path, secondary_dbs.join("conv-2.db")).unwrap();
+        let mut secondary_scanner = AntigravityScanner::new(
+            Some(secondary.clone()),
+            tmp.path().join("secondary-cache"),
+            true,
+        );
+        let mut aggregate = res2;
+        crate::modules::antigravity_token_usage::audit::merge_companion_scan(
+            &mut aggregate,
+            secondary_scanner.scan(false, false),
+            ClientSourceKind::Desktop,
+        );
+
+        assert_eq!(aggregate.conversations.len(), 2);
+        assert_eq!(
+            aggregate.scan.instance_data_dirs,
+            [secondary.to_string_lossy()]
+        );
+        assert!(aggregate.companion_data_dirs.get("conv-1").is_none());
+        let query = super::super::types::DashboardQueryRequest {
+            preset: Some("all".into()),
+            ..Default::default()
+        };
+        let dashboard =
+            super::super::aggregator::aggregate_dashboard(&aggregate, Some(&query), Utc::now());
+        assert_eq!(dashboard.summary.kpi.exact.total_tokens, 10_600);
+        assert_eq!(
+            build_conversation_detail(&aggregate, "conv-2")
+                .unwrap()
+                .turns[0]
+                .exact
+                .total_tokens,
+            5300
+        );
+        assert!(!secondary.join("scan-cache-v3.json").exists());
+    }
+
+    fn write_summaries(root: &Path) {
+        std::fs::create_dir_all(root.join("conversations")).unwrap();
+        let db = Connection::open(root.join("conversation_summaries.db")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE conversation_summaries (
+                conversation_id TEXT, title TEXT, preview TEXT, step_count INTEGER,
+                last_modified_time TEXT, workspace_uris TEXT
+             );
+             INSERT INTO conversation_summaries VALUES
+               ('desktop-only', 'Desktop', '', 0, '', ''),
+               ('cli-only', 'CLI', '', 0, '', ''),
+               ('both', 'Shared', '', 0, '', ''),
+               ('summary-only', 'Unknown source', '', 0, '', '');",
+        )
+        .unwrap();
+    }
+
+    fn write_conversation(root: &Path, id: &str, with_usage: bool) {
+        let db = Connection::open(root.join("conversations").join(format!("{id}.db"))).unwrap();
+        db.execute_batch(
+            "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER,
+                                 metadata BLOB, step_payload BLOB);
+             CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);",
+        )
+        .unwrap();
+        if with_usage {
+            let mut usage = encode_varint_field(1, 1427);
+            usage.extend(encode_varint_field(2, 100));
+            usage.extend(encode_varint_field(3, 10));
+            let metadata = encode_bytes_field(9, &usage);
+            db.execute(
+                "INSERT INTO steps VALUES (0, 15, 1, ?1, ?2)",
+                rusqlite::params![metadata, b"reply"],
+            )
+            .unwrap();
+        }
     }
 
     #[test]
-    #[ignore]
-    fn bench_real_user_antigravity_dir_readonly() {
-        use crate::modules::antigravity_token_usage::aggregator::aggregate_dashboard;
-        use crate::modules::antigravity_token_usage::types::DashboardQueryRequest;
+    fn keeps_cli_usage_and_its_turn_details_when_the_desktop_has_only_a_summary() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let desktop = sandbox.path().join("antigravity");
+        let cli = sandbox.path().join("antigravity-cli");
+        write_summaries(&desktop);
+        write_summaries(&cli);
+        write_conversation(&desktop, "desktop-only", false);
+        write_conversation(&cli, "cli-only", true);
+        write_conversation(&desktop, "both", true);
+        write_conversation(&cli, "both", true);
+        let mut desktop =
+            AntigravityScanner::new(Some(desktop), sandbox.path().join("desktop-cache"), false);
+        let mut cli = AntigravityScanner::new(Some(cli), sandbox.path().join("cli-cache"), false);
 
-        let real_dir = get_default_antigravity_data_dir();
-        if !real_dir.exists() {
-            return;
-        }
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let cache_dir = tmp.path().join("bench-cache");
+        let desktop_only = desktop.scan(true, true);
+        assert!(!desktop_only.index_by_id.contains_key("cli-only"));
+        let desktop_zero = &desktop_only.conversations[desktop_only.index_by_id["desktop-only"]];
+        assert_eq!(desktop_zero.summary.exact.total_tokens, 0);
+        assert_eq!(desktop_zero.summary.data_source, DataSourceKind::SqliteDb);
 
-        // 1. Cold scan (zero cache on disk)
-        let mut scanner = AntigravityScanner::new(Some(real_dir.clone()), cache_dir.clone(), true);
-        let t0 = Instant::now();
-        let cold = scanner.scan(false);
-        let cold_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let cli_only = cli.scan(true, true);
+        assert!(!cli_only.index_by_id.contains_key("desktop-only"));
+        let cli_row = &cli_only.conversations[cli_only.index_by_id["cli-only"]];
+        assert_eq!(cli_row.summary.client_source, ClientSourceKind::Cli);
+        let expected = cli_row.summary.exact.total_tokens;
+        assert!(expected > 0);
+        assert!(cli_only.index_by_id.contains_key("summary-only"));
 
-        let cache_bytes = std::fs::metadata(scanner.cache_file_path())
-            .map(|m| m.len())
-            .unwrap_or(0);
-
-        // 2. Warm in-memory incremental scan
-        let t1 = Instant::now();
-        let warm_mem = scanner.scan(false);
-        let warm_mem_ms = t1.elapsed().as_secs_f64() * 1000.0;
-
-        // 3. Cold-process restart scan (fresh scanner loading `scan-cache-v3` from disk)
-        let mut restart_scanner = AntigravityScanner::new(Some(real_dir), cache_dir, true);
-        let t2 = Instant::now();
-        let warm_disk = restart_scanner.scan(false);
-        let warm_disk_ms = t2.elapsed().as_secs_f64() * 1000.0;
-
-        // 4. Dashboard aggregation speed across all presets
-        let t3 = Instant::now();
-        let agg_30d = aggregate_dashboard(&warm_disk, None, Utc::now());
-        let agg_all = aggregate_dashboard(
-            &warm_disk,
-            Some(&DashboardQueryRequest {
-                preset: Some("all".to_string()),
-                ..Default::default()
-            }),
-            Utc::now(),
-        );
-        let agg_ms = t3.elapsed().as_secs_f64() * 1000.0;
-
-        // 5. On-demand single-conversation detail extraction on the largest conversation
-        let largest_id = warm_disk
-            .conversations
-            .iter()
-            .max_by_key(|c| c.summary.turn_count)
-            .map(|c| c.summary.conversation_id.clone());
-        let (detail_turns, detail_ms) = if let Some(ref cid) = largest_id {
-            let td = Instant::now();
-            let d = build_conversation_detail(&warm_disk, cid).expect("largest detail");
-            (d.turns.len(), td.elapsed().as_secs_f64() * 1000.0)
-        } else {
-            (0, 0.0)
-        };
-
-        assert_eq!(cold.conversations.len(), warm_disk.conversations.len());
+        let mut merged = desktop.scan(true, false);
         assert_eq!(
-            agg_all.summary.kpi.exact.total_tokens,
-            warm_mem
-                .conversations
-                .iter()
-                .map(|c| c.summary.exact.total_tokens)
-                .sum::<u64>()
+            merged.conversations[merged.index_by_id["cli-only"]]
+                .summary
+                .turn_count,
+            0
         );
-
-        println!(
-            "\n=== ANTIGRAVITY REAL BENCHMARK ===\n\
-             DB files: {} | Conversations: {} | Total turns (all): {} | 30d turns: {}\n\
-             Cold full scan + v3 cache save: {:.2} ms\n\
-             App-restart warm scan (load v3 + WAL check): {:.2} ms\n\
-             In-memory incremental WAL check: {:.2} ms\n\
-             Dashboard aggregation (30d + all): {:.3} ms\n\
-             Largest conversation detail ({} turns): {:.2} ms\n\
-             v3 Cache file size: {:.1} KB ({} bytes)\n",
-            cold.scan.total_db_files,
-            cold.conversations.len(),
-            agg_all.summary.kpi.total_turns,
-            agg_30d.summary.kpi.total_turns,
-            cold_ms,
-            warm_disk_ms,
-            warm_mem_ms,
-            agg_ms,
-            detail_turns,
-            detail_ms,
-            cache_bytes as f64 / 1024.0,
-            cache_bytes,
-        );
+        merge_companion_scan(&mut merged, cli.scan(true, false), ClientSourceKind::Cli);
+        let merged_cli = &merged.conversations[merged.index_by_id["cli-only"]];
+        assert_eq!(merged_cli.summary.client_source, ClientSourceKind::Cli);
+        assert_eq!(merged_cli.summary.exact.total_tokens, expected);
+        let details = build_conversation_detail(&merged, "cli-only").unwrap();
+        assert_eq!(details.turns[0].exact.total_tokens, expected);
+        assert_eq!(merged.conversations.len(), 4);
+        let shared = &merged.conversations[merged.index_by_id["both"]];
+        assert_eq!(shared.summary.client_source, ClientSourceKind::Desktop);
+        assert_eq!(shared.summary.exact.total_tokens, expected);
     }
 }

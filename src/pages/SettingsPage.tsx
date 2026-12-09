@@ -1,3 +1,4 @@
+import type { AntigravityAutoSwitchFamilyConfig } from '../components/AntigravityAutoSwitchFamilySettings';
 import { readAntigravityDesktopSettings, type AntigravityDesktopSettings } from '../components/antigravity/AntigravityDesktopSettings';
 import {
   hasActiveWakeupQuotaReset,
@@ -22,6 +23,8 @@ import {
   type CodexAccountGroup,
 } from '../services/codexAccountGroupService';
 import { usePlatformRuntimeSupport } from '../hooks/usePlatformRuntimeSupport';
+import { useAntigravityQuotaCapsuleSyncStatus } from '../hooks/useAntigravityQuotaCapsuleSyncStatus';
+import { useAntigravityRuntimeTarget } from '../hooks/useAntigravityRuntimeTarget';
 import { usePlatformLayoutStore } from '../stores/usePlatformLayoutStore';
 import { useSideNavLayoutStore } from '../stores/useSideNavLayoutStore';
 import {
@@ -62,6 +65,7 @@ import {
   type CurrentAccountRefreshPlatform,
   CURRENT_ACCOUNT_REFRESH_PREFERENCES_CHANGED_EVENT,
   loadCurrentAccountRefreshMinutesMap,
+  resolveCurrentAccountRefreshDescription,
   saveCurrentAccountRefreshMinutesMap,
   loadAccountRefreshOverrides,
   setAccountRefreshMinutes,
@@ -121,9 +125,6 @@ interface NetworkConfig {
   report_actual_port: number | null;
   report_default_port: number;
   report_token: string;
-  global_proxy_enabled: boolean;
-  global_proxy_url: string;
-  global_proxy_no_proxy: string;
 }
 
 interface DiagnosticsConfig {
@@ -273,6 +274,10 @@ interface GeneralConfig extends AntigravityDesktopSettings {
   codex_hide_relay_quota?: boolean;
   top_right_ad_visible?: boolean;
   antigravity_dual_switch_no_restart_enabled: boolean;
+  auto_switch_claude_enabled?: boolean;
+  auto_switch_claude_threshold?: number | null;
+  auto_switch_antigravity_enabled?: boolean;
+  auto_switch_antigravity_threshold?: number | null;
   auto_switch_enabled: boolean;
   auto_switch_threshold: number;
   auto_switch_window_thresholds_enabled?: boolean;
@@ -356,6 +361,7 @@ export type MenuBarQuotaPlatform = PlatformId | "claude_cli";
 const FALLBACK_PLATFORM_SETTINGS_ORDER: Record<PlatformId, number> = {
   antigravity: 0,
   antigravity_ide: 1,
+  gemini_desktop: 24,
   codex: 2,
   codex_api_service: 3,
   claude_manager: 4,
@@ -747,6 +753,11 @@ export function useSettingsPageController() {
   const [codexAutoRestoreTakeoverOnLaunch, setCodexAutoRestoreTakeoverOnLaunch] = useState(true);
   const [antigravityLaunchOnSwitch, setAntigravityLaunchOnSwitch] = useState(true);
   const [antigravityDesktopSettings, setAntigravityDesktopSettings] = useState(readAntigravityDesktopSettings);
+  const antigravityRuntimeTarget = useAntigravityRuntimeTarget();
+  const antigravityQuotaCapsuleSyncActive = useAntigravityQuotaCapsuleSyncStatus(
+    antigravityDesktopSettings.antigravity_desktop_quota_capsule_enabled,
+    antigravityRuntimeTarget,
+  );
   const [codexRestartSpecifiedAppOnSwitch, setCodexRestartSpecifiedAppOnSwitch] = useState(false);
   const [codexLocalAccessEntryVisible, setCodexLocalAccessEntryVisible] = useState(true);
   const [codexHideRelayQuota, setCodexHideRelayQuota] = useState(false);
@@ -754,6 +765,7 @@ export function useSettingsPageController() {
   const [antigravityDualSwitchNoRestartEnabled, setAntigravityDualSwitchNoRestartEnabled] = useState(false);
   const [autoSwitchEnabled, setAutoSwitchEnabled] = useState(false);
   const [autoSwitchThreshold, setAutoSwitchThreshold] = useState('20');
+  const [agFamilySettings, setAgFamilySettings] = useState<AntigravityAutoSwitchFamilyConfig>({});
   const [agWindowThresholdsEnabled, setAgWindowThresholdsEnabled] = useState(false);
   const [agFiveHourThreshold, setAgFiveHourThreshold] = useState('5');
   const [agWeeklyThreshold, setAgWeeklyThreshold] = useState('5');
@@ -813,6 +825,8 @@ export function useSettingsPageController() {
   const generalSaveTimerRef = useRef<number | null>(null);
   const generalSaveQueueRef = useRef<Promise<void>>(Promise.resolve());
   const generalSaveInFlightRef = useRef(false);
+  const generalSaveNotificationPendingRef = useRef(false);
+  const generalSaveBlockedByInputRef = useRef(false);
   const pendingExternalConfigReloadRef = useRef(false);
   const skipNextGeneralSaveRef = useRef(false);
   const generalStateRevisionRef = useRef(0);
@@ -820,6 +834,33 @@ export function useSettingsPageController() {
   const generalConfigLoadInFlightRef = useRef(false);
   const hasHydratedGeneralConfigRef = useRef(false);
   const persistedGeneralPayloadRef = useRef<Record<string, unknown> | null>(null);
+
+  const hasPendingGeneralEdit = () =>
+    generalSaveTimerRef.current !== null ||
+    generalSaveInFlightRef.current ||
+    generalSaveBlockedByInputRef.current;
+
+  const reloadGeneralConfigWhenIdle = () => {
+    if (
+      pendingExternalConfigReloadRef.current &&
+      !hasPendingGeneralEdit() &&
+      !generalConfigLoadInFlightRef.current
+    ) {
+      pendingExternalConfigReloadRef.current = false;
+      void loadGeneralConfig();
+    }
+  };
+
+  const finishGeneralSave = () => {
+    if (hasPendingGeneralEdit()) {
+      return;
+    }
+    if (generalSaveNotificationPendingRef.current) {
+      generalSaveNotificationPendingRef.current = false;
+      dispatchSettingsConfigUpdated(configUpdateSource);
+    }
+    reloadGeneralConfigWhenIdle();
+  };
   
   const [appVersion, setAppVersion] = useState('');
   const [updateChecking, setUpdateChecking] = useState(false);
@@ -1034,9 +1075,6 @@ export function useSettingsPageController() {
   const [reportDefaultPort, setReportDefaultPort] = useState(18081);
   const [reportToken, setReportToken] = useState('');
   const [reportActiveToken, setReportActiveToken] = useState('');
-  const [globalProxyEnabled, setGlobalProxyEnabled] = useState(false);
-  const [globalProxyUrl, setGlobalProxyUrl] = useState('');
-  const [globalProxyNoProxy, setGlobalProxyNoProxy] = useState('');
   const reportRawPreviewUrl = reportActualPort && reportActiveToken
     ? `http://127.0.0.1:${reportActualPort}/report?token=${encodeURIComponent(reportActiveToken)}`
     : '';
@@ -1064,6 +1102,12 @@ export function useSettingsPageController() {
   }, [generalLoaded, language, theme]);
 
   useEffect(() => {
+    if (generalLoaded) {
+      document.documentElement.setAttribute('data-theme-color', themeColor);
+    }
+  }, [generalLoaded, themeColor]);
+
+  useEffect(() => {
     if (!generalLoaded) {
       return;
     }
@@ -1087,7 +1131,7 @@ export function useSettingsPageController() {
       generalSaveTimerRef.current = null;
     }
 
-    if (
+    generalSaveBlockedByInputRef.current =
       !autoRefresh.trim() ||
       !codexAutoRefresh.trim() ||
       !claudeAutoRefresh.trim() ||
@@ -1108,8 +1152,9 @@ export function useSettingsPageController() {
       !traeSoloCnAutoRefresh.trim() ||
       !zedAutoRefresh.trim() ||
       !cursorAutoRefresh.trim() ||
-      !grokAutoRefresh.trim()
-    ) {
+      !grokAutoRefresh.trim();
+    if (generalSaveBlockedByInputRef.current) {
+      generalStateRevisionRef.current += 1;
       return;
     }
 
@@ -1222,7 +1267,8 @@ export function useSettingsPageController() {
       codex_oauth_app_version: codexOAuthAppVersion.trim(),
       claude_app_path: claudeAppPath,
       claude_app_scan_roots: claudeAppScanRoots,
-      claude_share_code_sessions_on_switch: isMacOS ? claudeShareCodeSessionsOnSwitch : undefined,
+      claude_share_code_sessions_on_switch:
+        isMacOS || isWindows ? claudeShareCodeSessionsOnSwitch : undefined,
       codex_specified_app_path: codexSpecifiedAppPath,
       vscode_app_path: vscodeAppPath,
       windsurf_app_path: windsurfAppPath,
@@ -1267,6 +1313,7 @@ export function useSettingsPageController() {
       codex_hide_relay_quota: codexHideRelayQuota,
       top_right_ad_visible: topRightAdVisible,
       antigravity_dual_switch_no_restart_enabled: antigravityDualSwitchNoRestartEnabled,
+      ...agFamilySettings,
       auto_switch_enabled: autoSwitchEnabled,
       auto_switch_threshold: Number.isNaN(parsedAutoSwitchThreshold)
         ? 20
@@ -1375,51 +1422,61 @@ export function useSettingsPageController() {
       persistedGeneralPayloadRef.current = payload;
       return;
     }
-    const updates = Object.fromEntries(
-      Object.entries(payload).filter(
-        ([key, value]) =>
-          !areGeneralConfigPayloadValuesEqual(value, persistedPayload[key]),
-      ),
-    );
-    if (Object.keys(updates).length === 0) {
+    const payloadEntries = Object.entries(payload);
+    if (
+      !generalSaveInFlightRef.current &&
+      payloadEntries.every(([key, value]) =>
+        areGeneralConfigPayloadValuesEqual(value, persistedPayload[key]),
+      )
+    ) {
+      finishGeneralSave();
       return;
     }
-    generalStateRevisionRef.current += 1;
+    const saveRevision = ++generalStateRevisionRef.current;
 
-    generalSaveTimerRef.current = window.setTimeout(async () => {
+    generalSaveTimerRef.current = window.setTimeout(() => {
       generalSaveTimerRef.current = null;
       generalSaveInFlightRef.current = true;
       const operation = generalSaveQueueRef.current.then(async () => {
+        // The preceding write can change which fields differ from disk.
+        const saved = persistedGeneralPayloadRef.current ?? persistedPayload;
+        const updates = Object.fromEntries(
+          payloadEntries.filter(
+            ([key, value]) => !areGeneralConfigPayloadValuesEqual(value, saved[key]),
+          ),
+        );
         try {
+          if (Object.keys(updates).length === 0) {
+            return;
+          }
           await invoke('patch_general_config', { updates });
-          persistedGeneralPayloadRef.current = {
-            ...(persistedGeneralPayloadRef.current ?? {}),
-            ...updates,
-          };
-          dispatchSettingsConfigUpdated(configUpdateSource);
+          persistedGeneralPayloadRef.current = { ...saved, ...updates };
+          // Let consumers reload once the newest local edit has been applied.
+          generalSaveNotificationPendingRef.current = true;
         } catch (err) {
+          // Native side effects can fail after these settings were saved.
+          const confirmed = { ...saved };
+          for (const key of Object.keys(updates)) {
+            delete confirmed[key];
+          }
+          persistedGeneralPayloadRef.current = confirmed;
           console.error('保存通用配置失败:', err);
           const message = String(err) === 'common.configSaveTimeout' ? t('common.configSaveTimeout') : String(err);
           alert(`${t('settings.network.saveFailed').replace('{error}', message)}`);
-          if (generalSaveQueueRef.current === operation) {
+          if (
+            generalSaveQueueRef.current === operation &&
+            generalStateRevisionRef.current === saveRevision
+          ) {
             await loadGeneralConfig();
           }
         } finally {
           if (generalSaveQueueRef.current === operation) {
             generalSaveInFlightRef.current = false;
-            if (
-              pendingExternalConfigReloadRef.current &&
-              generalSaveTimerRef.current === null &&
-              !generalConfigLoadInFlightRef.current
-            ) {
-              pendingExternalConfigReloadRef.current = false;
-              void loadGeneralConfig();
-            }
+            finishGeneralSave();
           }
         }
       });
       generalSaveQueueRef.current = operation;
-      await operation;
     }, 300);
 
     return undefined;
@@ -1463,6 +1520,7 @@ export function useSettingsPageController() {
     menuBarQuotaPlatform,
     menuBarAntigravityMetric,
     isMacOS,
+    isWindows,
     floatingCardShowOnStartup,
     startupMinimized,
     rememberMainWindowState,
@@ -1529,6 +1587,7 @@ export function useSettingsPageController() {
     antigravityDualSwitchNoRestartEnabled,
     autoSwitchEnabled,
     autoSwitchThreshold,
+    agFamilySettings,
     agWindowThresholdsEnabled,
     agFiveHourThreshold,
     agWeeklyThreshold,
@@ -1600,21 +1659,6 @@ export function useSettingsPageController() {
     return () => window.removeEventListener(CURRENT_ACCOUNT_REFRESH_PREFERENCES_CHANGED_EVENT, reload);
   }, [currentAccountRefreshCustomMode]);
 
-  useEffect(() => {
-    const handleLanguageUpdated = (event: Event) => {
-      const detail = (event as CustomEvent<{ language?: string }>).detail;
-      if (!detail?.language) {
-        return;
-      }
-      setLanguage(normalizeLanguage(detail.language));
-    };
-
-    window.addEventListener('general-language-updated', handleLanguageUpdated);
-    return () => {
-      window.removeEventListener('general-language-updated', handleLanguageUpdated);
-    };
-  }, []);
-
   // 监听外部配置更新（如 QuickSettingsPopover 保存后同步）
   useEffect(() => {
     const handleConfigUpdated = (event: Event) => {
@@ -1622,21 +1666,27 @@ export function useSettingsPageController() {
       if (detail?.source === configUpdateSource) {
         return;
       }
-      if (
-        generalSaveTimerRef.current !== null ||
-        generalSaveInFlightRef.current ||
-        generalConfigLoadInFlightRef.current
-      ) {
-        pendingExternalConfigReloadRef.current = true;
+      pendingExternalConfigReloadRef.current = true;
+      reloadGeneralConfigWhenIdle();
+    };
+    const handleLanguageSyncRequested = (event: Event) => {
+      const detail = (event as CustomEvent<{ language?: string }>).detail;
+      if (!detail?.language || normalizeLanguage(detail.language) === language) {
         return;
       }
-      void loadGeneralConfig();
+      // An earlier write's notification may describe a superseded language.
+      event.preventDefault();
+      pendingExternalConfigReloadRef.current = true;
+      generalSaveNotificationPendingRef.current = true;
+      finishGeneralSave();
     };
     window.addEventListener('config-updated', handleConfigUpdated);
+    window.addEventListener('general-language-sync-requested', handleLanguageSyncRequested);
     return () => {
       window.removeEventListener('config-updated', handleConfigUpdated);
+      window.removeEventListener('general-language-sync-requested', handleLanguageSyncRequested);
     };
-  }, [configUpdateSource]);
+  }, [configUpdateSource, language]);
 
   // Serialize updater preference saves so the two toggles cannot overwrite each other.
   useEffect(() => {
@@ -1898,6 +1948,12 @@ export function useSettingsPageController() {
       setAntigravityDualSwitchNoRestartEnabled(
         config.antigravity_dual_switch_no_restart_enabled ?? false
       );
+      setAgFamilySettings({
+        auto_switch_claude_enabled: config.auto_switch_claude_enabled ?? true,
+        auto_switch_claude_threshold: config.auto_switch_claude_threshold ?? null,
+        auto_switch_antigravity_enabled: config.auto_switch_antigravity_enabled ?? true,
+        auto_switch_antigravity_threshold: config.auto_switch_antigravity_threshold ?? null,
+      });
       setAutoSwitchEnabled(config.auto_switch_enabled ?? false);
       setAutoSwitchThreshold(String(config.auto_switch_threshold ?? 20));
       setAgWindowThresholdsEnabled(config.auto_switch_window_thresholds_enabled ?? false);
@@ -1993,14 +2049,7 @@ export function useSettingsPageController() {
         return;
       }
       generalConfigLoadInFlightRef.current = false;
-      if (
-        pendingExternalConfigReloadRef.current &&
-        generalSaveTimerRef.current === null &&
-        !generalSaveInFlightRef.current
-      ) {
-        pendingExternalConfigReloadRef.current = false;
-        void loadGeneralConfig();
-      }
+      reloadGeneralConfigWhenIdle();
     }
   };
 
@@ -2017,9 +2066,6 @@ export function useSettingsPageController() {
       setReportDefaultPort(config.report_default_port);
       setReportToken(config.report_token || '');
       setReportActiveToken(config.report_enabled ? config.report_token.trim() : '');
-      setGlobalProxyEnabled(Boolean(config.global_proxy_enabled));
-      setGlobalProxyUrl(config.global_proxy_url || '');
-      setGlobalProxyNoProxy(config.global_proxy_no_proxy || '');
       setNeedsRestart(false);
     } catch (err) {
       console.error('加载网络配置失败:', err);
@@ -2091,13 +2137,6 @@ export function useSettingsPageController() {
         alert(t('settings.network.reportTokenRequired'));
         return;
       }
-      const normalizedGlobalProxyUrl = globalProxyUrl.trim();
-      const normalizedGlobalProxyNoProxy = globalProxyNoProxy.trim();
-      if (globalProxyEnabled && !normalizedGlobalProxyUrl) {
-        alert(t('settings.network.proxyUrlRequired'));
-        return;
-      }
-
       const result = await invoke<{
         needsRestart: boolean;
         reportActualPort: number | null;
@@ -2108,9 +2147,6 @@ export function useSettingsPageController() {
         reportEnabled,
         reportPort: reportPortNum,
         reportToken: normalizedToken,
-        globalProxyEnabled,
-        globalProxyUrl: normalizedGlobalProxyUrl,
-        globalProxyNoProxy: normalizedGlobalProxyNoProxy,
       });
       
       setReportActualPort(result.reportActualPort);
@@ -2588,12 +2624,11 @@ export function useSettingsPageController() {
         <div className="row-label">
           <div className="row-title">{t('settings.general.currentAccountRefreshTitle')}</div>
           <div className="row-desc">
-            {currentRefreshAvailable
-              ? t('settings.general.currentAccountRefreshItemDesc')
-              : t(
-                'settings.general.currentAccountRefreshRequiresAutoRefresh',
-                '需先开启“配额自动刷新”后，才能设置当前账号刷新。',
-              )}
+            {t(resolveCurrentAccountRefreshDescription({
+              platform,
+              autoRefreshAvailable: currentRefreshAvailable,
+              quotaCapsuleSyncActive: antigravityQuotaCapsuleSyncActive,
+            }))}
           </div>
         </div>
         <div className="row-control">
@@ -3372,6 +3407,8 @@ export function useSettingsPageController() {
     autoSwitchEnabled,
     autoSwitchSelectedAccountIds,
     autoSwitchThreshold,
+    agFamilySettings,
+    setAgFamilySettings,
     agWindowThresholdsEnabled,
     agFiveHourThreshold,
     agWeeklyThreshold,
@@ -3462,9 +3499,6 @@ export function useSettingsPageController() {
     ghcpQuotaAlertThreshold,
     ghcpQuotaAlertThresholdCustomMode,
     ghcpQuotaAlertThresholdIsPreset,
-    globalProxyEnabled,
-    globalProxyNoProxy,
-    globalProxyUrl,
     grokAutoRefresh,
     grokCliPath,
     grokCliSaving,
@@ -3663,9 +3697,6 @@ export function useSettingsPageController() {
     setGhcpQuotaAlertEnabled,
     setGhcpQuotaAlertThreshold,
     setGhcpQuotaAlertThresholdCustomMode,
-    setGlobalProxyEnabled,
-    setGlobalProxyNoProxy,
-    setGlobalProxyUrl,
     setGrokAutoRefresh,
     setGrokCliPath,
     setGrokCliStatusError,

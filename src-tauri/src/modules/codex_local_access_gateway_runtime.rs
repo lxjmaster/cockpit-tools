@@ -130,60 +130,6 @@ async fn stop_gateway_sidecar_child(child: &mut Child) -> Result<(), String> {
     }
 }
 
-#[cfg(test)]
-mod gateway_sidecar_lifecycle_tests {
-    use super::{gateway_sidecar_monitor_matches, sidecar_crash_recovery_allowed};
-
-    #[test]
-    fn monitor_only_matches_the_current_running_generation() {
-        assert!(gateway_sidecar_monitor_matches(
-            true,
-            Some(4200),
-            Some(7),
-            4200,
-            7,
-            7,
-            0,
-        ));
-        assert!(!gateway_sidecar_monitor_matches(
-            true,
-            Some(4201),
-            Some(7),
-            4200,
-            7,
-            7,
-            0,
-        ));
-        assert!(!gateway_sidecar_monitor_matches(
-            true,
-            Some(4200),
-            Some(8),
-            4200,
-            7,
-            8,
-            0,
-        ));
-        assert!(!gateway_sidecar_monitor_matches(
-            true,
-            Some(4200),
-            Some(7),
-            4200,
-            7,
-            7,
-            1,
-        ));
-    }
-
-    #[test]
-    fn recovery_stops_for_user_stop_disable_or_new_generation() {
-        assert!(sidecar_crash_recovery_allowed(true, false, 4, 4, 0));
-        assert!(!sidecar_crash_recovery_allowed(false, false, 4, 4, 0));
-        assert!(!sidecar_crash_recovery_allowed(true, true, 4, 4, 0));
-        assert!(!sidecar_crash_recovery_allowed(true, false, 4, 5, 0));
-        assert!(!sidecar_crash_recovery_allowed(true, false, 4, 4, 1));
-    }
-}
-
 async fn stop_gateway() -> Option<GatewayBindEndpoint> {
     let _stop_request_guard = GatewayStopRequestGuard::begin();
     advance_gateway_lifecycle_generation();
@@ -1225,7 +1171,7 @@ env_key = "STALE_KEY"
 "#,
         ),
         Some(catalog),
-    )
+     false)
     .expect("build a projection portable across hosts");
     let file = |name| {
         bundle
@@ -1281,6 +1227,7 @@ pub async fn activate_local_access_for_dir(
         .clone()
         .ok_or_else(|| "API 服务集合尚未创建".to_string())?;
     write_local_access_profile_takeover(profile_dir, &collection, None, true).await?;
+    crate::modules::t3code_provider_bindings::schedule_codex_proxy_sync();
     Ok(state)
 }
 

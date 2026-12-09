@@ -1,91 +1,98 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { isValidElement, type ReactElement } from 'react';
 import { loadHookModule } from '../../tests/helpers/reactHookHarness';
 
-for (const component of ['SingleSelectFilterDropdown', 'MultiSelectFilterDropdown', 'AccountTagFilterDropdown']) {
-  test(`${component}: Escape closes the menu without changing selection and restores its trigger`, () => {
-    let escape: (() => void) | undefined;
-    let focused = 0;
-    let changes = 0;
-    const changed = () => { changes++; };
-    const h = loadHookModule(new URL(`./${component}.tsx`, import.meta.url), {
-      '../hooks/useEscClose': { useEscCloseTopmost: (open: boolean, close: () => void) => { escape = open ? close : undefined; } },
-      '../hooks/useDropdownPanelPlacement': { useDropdownPanelPlacement: () => ({ panelPlacement: 'bottom', panelRef: { current: null }, scrollContainerStyle: {} }) },
-      'react-i18next': { useTranslation: () => ({ t: (key: string) => key }) },
-    }, {
-      document: { addEventListener() {}, removeEventListener() {} },
-      window: { setTimeout: () => 1, clearTimeout() {} },
+interface ElementProps {
+  children?: unknown;
+  className?: string;
+  ref?: { current: unknown };
+  'aria-expanded'?: boolean;
+  disabled?: boolean;
+  onClick?: (event: { currentTarget: object }) => void;
+  onBlur?: (event: { currentTarget: { contains: (node: object) => boolean }; relatedTarget: object }) => void;
+}
+
+function findElement(tree: unknown, className: string): ReactElement<ElementProps> | undefined {
+  if (Array.isArray(tree)) {
+    for (const child of tree) {
+      const match = findElement(child, className);
+      if (match) return match;
+    }
+  } else if (isValidElement<ElementProps>(tree)) {
+    if (tree.props.className?.split(' ').includes(className)) return tree;
+    return findElement(tree.props.children, className);
+  }
+  return undefined;
+}
+
+function renderFilter(kind: 'tag' | 'multi', onClear?: () => void) {
+  const name = kind === 'tag' ? 'AccountTagFilterDropdown' : 'MultiSelectFilterDropdown';
+  const document = Object.assign(new EventTarget(), { activeElement: {} });
+  const trigger = { focus() { document.activeElement = trigger; } };
+  const otherControl = {};
+  let selected = ['one'];
+  const clear = () => { selected = []; onClear?.(); };
+  const toggle = (value: string) => {
+    selected = selected.includes(value) ? selected.filter(item => item !== value) : [...selected, value];
+  };
+  const harness = loadHookModule(new URL(`./${name}.tsx`, import.meta.url), {
+    'react-i18next': { useTranslation: () => ({ t: (key: string) => key }) },
+    '../hooks/useDropdownPanelPlacement': {
+      useDropdownPanelPlacement: () => ({ panelPlacement: 'bottom' }),
+    },
+    '../hooks/useEscClose': { useEscCloseTopmost() {} },
+  }, { document, window: { setTimeout: () => 1, clearTimeout() {} } });
+  const render = () => harness.exports[name](kind === 'tag'
+    ? { availableTags: ['one', 'two'], selectedTags: selected, onToggleTag: toggle, onClear: clear }
+    : {
+      options: [{ label: 'One', value: 'one' }], selectedValues: selected, onToggleValue: toggle,
+      allLabel: 'All', filterLabel: 'Plan', clearLabel: 'Clear', emptyLabel: 'Empty', ariaLabel: 'Filter',
+      onClear: clear,
     });
-    const props = {
-      value: 'one', options: [{ value: 'one', label: 'One' }], onChange: changed,
-      selectedValues: ['one'], onToggleValue: changed, onClear: changed,
-      availableTags: ['one'], selectedTags: ['one'], onToggleTag: changed,
-      ariaLabel: 'Filter', allLabel: 'All', filterLabel: 'Filter', clearLabel: 'Clear', emptyLabel: 'Empty',
-    };
-    let tree = h.render(() => h.exports[component](props));
-    tree.props.ref.current = { querySelector: () => ({ focus: () => { focused++; } }) };
-    assert.equal(escape, undefined);
-    tree.props.children[0].props.onClick(); tree = h.flush();
-    assert.ok(tree.props.children[1]);
-    assert.equal(typeof escape, 'function');
-    escape!(); tree = h.flush();
-    assert.equal(tree.props.children[1], false);
-    assert.equal(escape, undefined);
-    assert.equal(focused, 1);
-    assert.equal(changes, 0);
-    h.unmount();
+  const toggleButton = findElement(harness.render(render), 'tag-filter-btn')!;
+  assert.equal(toggleButton.props['aria-expanded'], false);
+  toggleButton.props.ref!.current = trigger;
+  toggleButton.props.onClick!({ currentTarget: trigger });
+  assert.equal(findElement(harness.flush(), 'tag-filter-btn')?.props['aria-expanded'], true);
+  return { harness, document, trigger, otherControl };
+}
+
+for (const kind of ['tag', 'multi'] as const) {
+  test(`${kind} filter keeps focus in the app when clearing and closes when focus leaves`, () => {
+    const { harness, document, trigger, otherControl } = renderFilter(kind);
+    const clear = findElement(harness.flush(), 'tag-filter-clear')!;
+    document.activeElement = clear;
+    clear.props.onClick!({ currentTarget: clear });
+    assert.equal(document.activeElement, trigger);
+    assert.equal(findElement(harness.flush(), 'tag-filter-clear'), undefined);
+
+    const checkbox = {};
+    const currentTarget = { contains: (node: object) => node === checkbox };
+    harness.flush().props.onBlur({ currentTarget, relatedTarget: checkbox });
+    assert.ok(findElement(harness.flush(), 'tag-filter-panel'));
+    harness.flush().props.onBlur({ currentTarget, relatedTarget: otherControl });
+    assert.equal(findElement(harness.flush(), 'tag-filter-panel'), undefined);
+    assert.equal(findElement(harness.flush(), 'tag-filter-btn')?.props['aria-expanded'], false);
+  });
+
+  test(`${kind} filter preserves focus moved by the clear callback`, () => {
+    const { harness, document, otherControl } = renderFilter(kind, () => {
+      document.activeElement = otherControl;
+    });
+    const clear = findElement(harness.flush(), 'tag-filter-clear')!;
+    document.activeElement = clear;
+    clear.props.onClick!({ currentTarget: clear });
+    assert.equal(document.activeElement, otherControl);
   });
 }
 
-test('AccountTagFilterDropdown: select all selects every unselected tag and disables when all selected', () => {
-  let selected: string[] = ['alpha'];
-  const toggled: string[] = [];
-  let cleared = 0;
-  const h = loadHookModule(new URL('./AccountTagFilterDropdown.tsx', import.meta.url), {
-    '../hooks/useEscClose': { useEscCloseTopmost: () => {} },
-    '../hooks/useDropdownPanelPlacement': { useDropdownPanelPlacement: () => ({ panelPlacement: 'bottom', panelRef: { current: null }, scrollContainerStyle: {} }) },
-    'react-i18next': { useTranslation: () => ({ t: (key: string) => key }) },
-  }, {
-    document: { addEventListener() {}, removeEventListener() {} },
-    window: { setTimeout: () => 1, clearTimeout() {} },
-  });
-  const renderDropdown = () => h.render(() => h.exports.AccountTagFilterDropdown({
-    availableTags: ['alpha', 'beta', 'gamma'],
-    selectedTags: selected,
-    onToggleTag: (tag: string) => {
-      toggled.push(tag);
-      selected = selected.includes(tag) ? selected.filter((item) => item !== tag) : [...selected, tag];
-    },
-    onClear: () => {
-      cleared++;
-      selected = [];
-    },
-  }));
-  const findButtons = (node: any): any[] => {
-    if (!node || typeof node !== 'object') return [];
-    const results: any[] = [];
-    if (node.type === 'button') results.push(node);
-    const children = Array.isArray(node.props?.children) ? node.props.children : [node.props?.children];
-    for (const child of children) results.push(...findButtons(child));
-    return results;
-  };
-  let tree = renderDropdown();
-  tree.props.children[0].props.onClick();
-  tree = h.flush();
-  const selectAllBtn = findButtons(tree.props.children[1]).find((btn) => btn.props.className === 'tag-filter-action-btn');
-  assert.ok(selectAllBtn, 'select all button should render');
-  assert.equal(selectAllBtn.props.disabled, false);
-  selectAllBtn.props.onClick();
-  assert.deepEqual(toggled, ['beta', 'gamma']);
-  assert.deepEqual(selected, ['alpha', 'beta', 'gamma']);
-
-  tree = renderDropdown();
-  const selectAllBtnAfter = findButtons(tree.props.children[1]).find((btn) => btn.props.className === 'tag-filter-action-btn');
-  assert.equal(selectAllBtnAfter.props.disabled, true);
-  const clearBtn = findButtons(tree.props.children[1]).find((btn) => btn.props.className === 'tag-filter-clear');
-  assert.ok(clearBtn, 'clear button should render when tags are selected');
-  clearBtn.props.onClick();
-  assert.equal(cleared, 1);
-  assert.deepEqual(selected, []);
-  h.unmount();
+test('selecting all tags restores focus before its button becomes disabled', () => {
+  const { harness, document, trigger } = renderFilter('tag');
+  const select = findElement(harness.flush(), 'tag-filter-action-btn')!;
+  assert.equal(select.props.disabled, false);
+  document.activeElement = select;
+  select.props.onClick!({ currentTarget: select });
+  assert.equal(document.activeElement, trigger);
+  assert.equal(findElement(harness.flush(), 'tag-filter-action-btn')?.props.disabled, true);
 });

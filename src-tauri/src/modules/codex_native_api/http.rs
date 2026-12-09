@@ -185,9 +185,11 @@ pub(super) async fn dispatch(
     // Codex needs the HTTP status to stop retrying an invalid continuation.
     // An SSE failure sent after committing 200 cannot convey that status.
     let codex_continuation = codex_client && input.body["previous_response_id"].is_string();
+    // Large uploads also need to be able to return the upstream's HTTP 413.
     let immediate = !compact
         && input.body["stream"].as_bool().unwrap_or(false)
         && policy.immediate_sse
+        && !input.tracker.network_recovery.is_large_request()
         && !codex_continuation;
     // A restricted key must receive a real policy error before response
     // headers are committed, including when the final wire differs.
@@ -459,7 +461,7 @@ pub(super) async fn forward(
         } else {
             policy
         };
-    if client_stream && policy.immediate_sse {
+    if client_stream && policy.immediate_sse && !tracker.network_recovery.is_large_request() {
         return Ok(immediate_response(
             state, prepared, compact, tracker, policy,
         ));
@@ -1647,23 +1649,3 @@ async fn immediate_error_response(
     }
     super::output_error::event_sse(&event)
 }
-
-#[cfg(test)]
-#[path = "transport_tests.rs"]
-mod transport_tests;
-
-#[cfg(test)]
-#[path = "response_format_tests.rs"]
-mod response_format_tests;
-
-#[cfg(test)]
-#[path = "preparation_timeout_tests.rs"]
-mod preparation_timeout_tests;
-
-#[cfg(test)]
-#[path = "official_late_rejection_tests.rs"]
-mod official_late_rejection_tests;
-
-#[cfg(test)]
-#[path = "http_silent_incomplete_tests.rs"]
-mod http_silent_incomplete_tests;

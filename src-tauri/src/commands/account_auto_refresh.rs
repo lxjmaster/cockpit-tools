@@ -163,6 +163,9 @@ pub(crate) async fn run(app: AppHandle) {
     let mut schedule = Schedule::default();
     loop {
         tick.tick().await;
+        if !modules::process_memory::background_work_allowed() {
+            continue;
+        }
         let full_minutes = modules::config::get_user_config().auto_refresh_minutes;
         if full_minutes <= 0 {
             schedule = Schedule::default();
@@ -196,7 +199,19 @@ pub(crate) async fn run(app: AppHandle) {
                     .map(|_| true)
             }
             RefreshJob::Current => {
-                refresh_current_quota_for_target(app.clone(), runtime_target).await
+                let current =
+                    refresh_current_quota_for_target(app.clone(), runtime_target, true).await;
+                #[cfg(target_os = "windows")]
+                let current = {
+                    let named = super::super::antigravity_legacy_instance::refresh_running_named_quotas().await;
+                    if let Err(error) = &named {
+                        modules::logger::log_warn(&format!(
+                            "[Antigravity AutoRefresh] 刷新副实例额度失败: {error}"
+                        ));
+                    }
+                    current.map(|changed| changed || named.unwrap_or(false))
+                };
+                current
             }
         };
         schedule.finish(Instant::now(), &job);
@@ -208,14 +223,18 @@ pub(crate) async fn run(app: AppHandle) {
             )),
         }
         // A failed refresh may still update the account's status or error details.
-        let _ = app.emit(
-            "accounts:changed",
-            serde_json::json!({
-                "platformId": "antigravity",
-                "reason": "automatic-quota-refresh"
-            }),
-        );
+        emit_accounts_changed(&app);
     }
+}
+
+pub(crate) fn emit_accounts_changed(app: &AppHandle) {
+    let _ = app.emit(
+        "accounts:changed",
+        serde_json::json!({
+            "platformId": "antigravity",
+            "reason": "automatic-quota-refresh"
+        }),
+    );
 }
 
 #[cfg(test)]

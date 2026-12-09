@@ -1,63 +1,46 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { loadHookModule, settlePromises } from '../../tests/helpers/reactHookHarness.ts';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { loadHookModule } from '../../tests/helpers/reactHookHarness';
 
-interface RenderedNode {
-  props?: {
-    children?: unknown;
-    className?: string;
-    role?: string;
-    onClick?: () => void;
-  };
-}
-
-function findNode(node: unknown, matches: (element: RenderedNode) => boolean): RenderedNode | undefined {
-  if (Array.isArray(node)) {
-    for (const child of node) {
-      const match = findNode(child, matches);
-      if (match) return match;
-    }
-  } else if (node && typeof node === 'object') {
-    const element = node as RenderedNode;
-    return matches(element) ? element : findNode(element.props?.children, matches);
-  }
-}
-
-test('the close dialog offers system minimize when the tray is hidden and allows retrying a failure', async () => {
-  let closed = false;
-  let attempts = 0;
-  let trayVisible = false;
-  const harness = loadHookModule(new URL('./CloseConfirmDialog.tsx', import.meta.url), {
+test('the close confirmation uses a named dialog and shares its ref between the keyboard handlers', () => {
+  let escapeDialog: object | undefined;
+  let focusDialog: object | undefined;
+  let dismiss: (() => void) | undefined;
+  let dismissed = false;
+  const h = loadHookModule(new URL('./CloseConfirmDialog.tsx', import.meta.url), {
     'react-i18next': { useTranslation: () => ({ t: (key: string) => key }) },
-    '../hooks/useEscClose': { useEscClose: () => {} },
-    '@tauri-apps/api/core': {
-      invoke: async (command: string, args: { action: string }) => {
-        assert.equal(command, 'handle_window_close');
-        assert.equal(args.action, 'minimize');
-        if (++attempts === 1) throw new Error('minimize failed');
+    '../hooks/useEscClose': {
+      useEscCloseTopmost(open: boolean, onClose: () => void, dialog: object) {
+        if (open) {
+          escapeDialog = dialog;
+          dismiss = onClose;
+        }
+      },
+    },
+    '../hooks/useModalFocusTrap': {
+      useModalFocusTrap(dialog: object, open: boolean) {
+        if (open) focusDialog = dialog;
       },
     },
   });
-  const tree = harness.render(() => harness.exports.CloseConfirmDialog({
-    trayVisible,
-    onClose: () => { closed = true; },
+  const view = h.render(() => h.exports.CloseConfirmDialog({
+    trayVisible: true,
+    onClose() { dismissed = true; },
   }));
-  assert.ok(findNode(tree, (node) => node.props?.children === 'closeDialog.minimizeWindow'));
-  const clickMinimize = () => {
-    const button = findNode(harness.flush(), (node) => node.props?.className === 'close-option-btn minimize');
-    assert.ok(button?.props?.onClick);
-    button.props.onClick();
-  };
-  clickMinimize();
-  await settlePromises();
-  assert.ok(findNode(harness.flush(), (node) => node.props?.role === 'alert'));
-  assert.equal(closed, false);
+  assert.ok(escapeDialog);
+  assert.equal(focusDialog, escapeDialog);
+  assert.equal(view.props.children.props.ref, focusDialog);
+  assert.ok(dismiss);
+  dismiss();
+  assert.equal(dismissed, true);
 
-  clickMinimize();
-  await settlePromises();
-  assert.equal(closed, true);
-  assert.equal(findNode(harness.flush(), (node) => node.props?.role === 'alert'), undefined);
-
-  trayVisible = true;
-  assert.ok(findNode(harness.flush(), (node) => node.props?.children === 'closeDialog.minimize'));
+  const markup = renderToStaticMarkup(view);
+  assert.match(markup, /role="dialog" aria-modal="true"[^>]* tabIndex="-1"/i);
+  const titleId = markup.match(/aria-labelledby="([^"]+)"/)?.[1];
+  const descriptionId = markup.match(/aria-describedby="([^"]+)"/)?.[1];
+  assert.ok(titleId);
+  assert.ok(descriptionId);
+  assert.ok(markup.includes(`<h2 id="${titleId}" class="close-dialog-title">closeDialog.title</h2>`));
+  assert.ok(markup.includes(`<p id="${descriptionId}" class="close-dialog-desc">closeDialog.description</p>`));
 });

@@ -1,8 +1,8 @@
 /* Assignments occupy the entire workspace; optional editors mount separately. */
 .codex-proxy-accounts, .codex-proxy-rules { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .codex-proxy-accounts-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
-.codex-proxy-accounts-toolbar .codex-proxy-search { flex: 1 1 220px; max-width: 420px; }
-.codex-proxy-accounts-toolbar > .single-select-dropdown { width: 180px; }
+.codex-proxy-accounts-toolbar .codex-proxy-search { flex: 1 1 220px; min-width: min(12rem, 100%); max-width: 420px; }
+.codex-proxy-accounts-toolbar > .single-select-dropdown { flex: 0 1 180px; }
 .codex-proxy-accounts-count { margin-left: auto; font-size: 12px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .codex-proxy-accounts-selection { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 14px; border: 1px solid color-mix(in srgb, var(--primary) 24%, var(--border)); border-radius: 10px; background: color-mix(in srgb, var(--primary) 5%, var(--bg-card)); }
 .codex-proxy-accounts-selection strong { margin-right: auto; font-size: 12px; color: var(--primary); }
@@ -76,8 +76,13 @@
 .codex-proxy-account-mode-option small { margin-top: 4px; color: var(--text-secondary); font-size: 11px; line-height: 1.65; }
 .codex-proxy-account-mode-dot { display: grid; place-items: center; width: 17px; height: 17px; flex: 0 0 17px; border-radius: 50%; border: 1px solid var(--border); color: #fff; }
 .active > .codex-proxy-account-mode-dot { border-color: var(--primary); background: var(--primary); }
-.codex-proxy-account-follow-preview { display: flex; align-items: center; gap: 12px; padding: 16px; border-radius: 10px; background: var(--bg-secondary); color: var(--primary); }
+.codex-proxy-account-follow-preview { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 16px; border-radius: 10px; background: var(--bg-secondary); color: var(--primary); }
 .codex-proxy-account-follow-preview > div { display: grid; gap: 5px; }
+.ag-proxy-source-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; }
+.ag-proxy-source-tabs .btn.active { border-color: var(--primary); color: var(--primary); }
+.codex-proxy-direct-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 0.62fr); gap: 10px; }
+.ag-proxy-password { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.ag-proxy-password > input { flex: 1 1 auto; min-width: 0; }
 .codex-proxy-account-follow-preview span { color: var(--text-secondary); font-size: 11px; }
 .codex-proxy-account-follow-preview strong { font-size: 13px; color: var(--text-primary); overflow-wrap: anywhere; }
 .codex-proxy-account-check-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
@@ -108,8 +113,22 @@
 .codex-proxy-account-follow-failures span { color: var(--danger); }
 .codex-proxy-follow-dialog .modal-body > p { margin-top: 0; font-size: 13px; line-height: 1.7; }
 
+/* Secondary policy controls span the picker grid without competing with the exit choice. */
+.codex-picker-advanced { grid-column: 1 / -1; min-width: 0; max-width: 100%; border-top: 1px solid var(--border); padding-top: 10px; color: var(--text-secondary); }
+.codex-picker-advanced > summary { box-sizing: border-box; width: fit-content; max-width: 100%; padding: 3px 2px; border-radius: 3px; color: var(--text-secondary); font-size: 12px; font-weight: 500; line-height: 1.5; white-space: normal; overflow-wrap: anywhere; cursor: pointer; }
+.codex-picker-advanced > summary::marker { color: var(--text-muted); }
+.codex-picker-advanced > summary:hover { color: var(--text-primary); }
+.codex-picker-advanced > summary:focus-visible { outline: 2px solid var(--primary); outline-offset: 3px; }
+.codex-picker-advanced > .codex-proxy-page-note { margin: 8px 0 10px; color: var(--text-secondary); line-height: 1.6; overflow-wrap: anywhere; }
+.codex-picker-advanced > .codex-picker-row + .codex-picker-row { margin-top: 10px; }
+@media (max-width: 560px) {
+  .codex-picker-advanced { padding-top: 8px; }
+  .codex-picker-advanced > summary { min-height: 32px; padding-top: 6px; padding-bottom: 6px; }
+}
+
 @media (max-width: 600px) {
   .codex-proxy-account-mode-options { grid-template-columns: minmax(0, 1fr); }
+  .codex-proxy-direct-row { grid-template-columns: minmax(0, 1fr); }
   .codex-proxy-accounts-toolbar .codex-proxy-search { max-width: none; }
   .codex-proxy-accounts-row-actions { gap: 4px; }
 }

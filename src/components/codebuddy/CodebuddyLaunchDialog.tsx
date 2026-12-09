@@ -9,7 +9,7 @@ import { useLaunchTerminalOptions } from '../../hooks/useLaunchTerminalOptions';
 import { useDurableUiSetting } from '../../hooks/useDurableUiSetting';
 import { CliLaunchFields } from '../CliLaunchFields';
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
-import { getCodebuddyCliLaunchCommand, getCodebuddyCliWorkingDir, launchCodebuddyCli, type CodebuddyCliAccountRef, type CodebuddyCliLaunchTarget } from '../../services/codebuddyCliService';
+import { getCodebuddyCliLaunchCommand, getCodebuddyCliWorkingDir, getCodebuddyCliTerminalFollowStatus, installCodebuddyCliTerminalFollow, uninstallCodebuddyCliTerminalFollow, launchCodebuddyCli, type CodebuddyCliAccountRef, type CodebuddyCliLaunchTarget } from '../../services/codebuddyCliService';
 import { readMissingLaunchPathApp } from '../../utils/appLaunchPath';
 import { presentWindowsOperationError } from '../../utils/windowsOperationDialog';
 import { CODEBUDDY_CN_LAUNCH_MODE_STORAGE_KEY, previewDurableUiSetting } from '../../utils/durableUiSettings';
@@ -20,7 +20,8 @@ import { PlatformLaunchPathField } from '../PlatformLaunchPathField';
 import '../ClientLaunchDialog.css';
 import './CodebuddyLaunchDialog.css';
 
-type LaunchMode = 'desktop' | 'cli';
+type LaunchMode = 'desktop' | 'cli' | 'inject';
+type InjectTarget = 'vscode' | 'jetbrains' | 'cli';
 
 interface Props {
   account: CodebuddyCliAccountRef;
@@ -29,11 +30,14 @@ interface Props {
   planClass: string;
   initialMode?: LaunchMode;
   onLaunchDesktop?: () => Promise<void>;
+  onInjectVscodeExt?: () => Promise<string>;
+  onInjectJetBrains?: () => Promise<string>;
+  onInjectCli?: () => Promise<string>;
   onClose: (launched?: boolean) => void;
 }
 
 export function CodebuddyLaunchDialog({
-  account, accountLabel, plan, planClass, initialMode = 'desktop', onLaunchDesktop, onClose,
+  account, accountLabel, plan, planClass, initialMode = 'desktop', onLaunchDesktop, onInjectVscodeExt, onInjectJetBrains, onInjectCli, onClose,
 }: Props) {
   const { t } = useTranslation();
   const titleId = useId();
@@ -53,11 +57,21 @@ export function CodebuddyLaunchDialog({
   const [loadingDirectory, setLoadingDirectory] = useState(true);
   const [directoryReadFailed, setDirectoryReadFailed] = useState(false);
   const [launching, setLaunching] = useState(false);
+  // 注入目标独立 loading：只有被点击的目标按钮显示转圈，避免两个按钮一起转。
+  const [injectTarget, setInjectTarget] = useState<InjectTarget | null>(null);
+  const [confirmTarget, setConfirmTarget] = useState<InjectTarget | null>(null);
+  const confirmButton = useRef<HTMLButtonElement>(null);
+  const targetButton = useRef<HTMLButtonElement | null>(null);
+  const confirmHintId = useId();
   const [pathSaving, setPathSaving] = useState(false);
   const [pathRecovery, setPathRecovery] = useState<{ copy: boolean; revision: number }>();
   const [error, setError] = useState<string>();
+  const [followStatus, setFollowStatus] = useState<Awaited<ReturnType<typeof getCodebuddyCliTerminalFollowStatus>>>();
+  const [followBusy, setFollowBusy] = useState(false);
   const [invalidDirectory, setInvalidDirectory] = useState(false);
   const isCli = mode === 'cli';
+  const isInject = mode === 'inject';
+  const canInject = !!(onInjectVscodeExt || onInjectJetBrains || onInjectCli);
   const pathTarget = isCli ? 'codebuddy_cli' : account.region === 'china' ? 'codebuddy_cn' : 'codebuddy';
   const disabled = launching || pathSaving;
   const { terminalOptions, selectedTerminal, setSelectedTerminal } = useLaunchTerminalOptions(isCli);
@@ -66,11 +80,47 @@ export function CodebuddyLaunchDialog({
   };
   const directoryPending = isCli && loadingDirectory && !edited.current;
   const title = t('codebuddyCli.launchTitle', { app: account.region === 'china' ? 'CodeBuddy CN' : 'CodeBuddy' });
-  const launchLabel = t(isCli ? 'instances.launchDialog.runInTerminal' : 'codebuddyCli.launchDesktop');
+  const launchLabel = t(isInject ? 'codebuddyCn.injectToEditors' : isCli ? 'instances.launchDialog.runInTerminal' : 'codebuddyCli.launchDesktop');
   const LaunchIcon = isCli ? Terminal : Monitor;
 
   useModalFocusTrap(dialog, true);
-  useEscCloseTopmost(true, () => { if (!disabled) onClose(); }, dialog);
+  useEscCloseTopmost(true, () => {
+    if (disabled) return;
+    if (confirmTarget) cancelInject();
+    else onClose();
+  }, dialog);
+
+  useEffect(() => {
+    if (confirmTarget) confirmButton.current?.focus();
+  }, [confirmTarget]);
+
+  // Terminal-follow is opt-in: load its status for display; nothing is
+  // installed automatically.
+  useEffect(() => {
+    if (!isCli) return;
+    let active = true;
+    void getCodebuddyCliTerminalFollowStatus()
+      .then((status) => { if (active) setFollowStatus(status); })
+      .catch(() => { if (active) setFollowStatus(undefined); });
+    return () => { active = false; };
+  }, [isCli]);
+
+  async function toggleTerminalFollow() {
+    if (followBusy) return;
+    setFollowBusy(true);
+    setError(undefined);
+    try {
+      const installed = (followStatus?.installedProfilePaths.length ?? 0) > 0;
+      const status = installed
+        ? await uninstallCodebuddyCliTerminalFollow()
+        : await installCodebuddyCliTerminalFollow();
+      setFollowStatus(status);
+    } catch (reason) {
+      setError(t('messages.actionFailed', { action: t('codebuddyCli.followTitle'), error: String(reason) }));
+    } finally {
+      setFollowBusy(false);
+    }
+  }
 
   useEffect(() => {
     let active = true;
@@ -85,10 +135,12 @@ export function CodebuddyLaunchDialog({
 
   function selectMode(nextMode: LaunchMode) {
     setSelectedMode(nextMode);
-    if (launchModeKey && nextMode !== rememberedMode) {
+    // launch_mode 的注册契约只承认 desktop/cli；注入是会话内操作，不持久化。
+    if (launchModeKey && nextMode !== rememberedMode && nextMode !== 'inject') {
       previewDurableUiSetting(launchModeKey, nextMode);
     }
     if (nextMode === mode) return;
+    setConfirmTarget(null);
     setPathRecovery(undefined);
     setError(undefined);
     setInvalidDirectory(false);
@@ -168,6 +220,47 @@ export function CodebuddyLaunchDialog({
     }
   }
 
+  function requestInject(target: InjectTarget, button: HTMLButtonElement) {
+    targetButton.current = button;
+    setError(undefined);
+    setConfirmTarget(target);
+  }
+
+  function cancelInject() {
+    setConfirmTarget(null);
+    targetButton.current?.focus();
+  }
+
+  async function runInject() {
+    const target = confirmTarget;
+    const actions: Record<InjectTarget, (() => Promise<string>) | undefined> = {
+      vscode: onInjectVscodeExt,
+      jetbrains: onInjectJetBrains,
+      cli: onInjectCli,
+    };
+    const action = target ? actions[target] : undefined;
+    if (disabled || pending.current || !target || !action) return;
+    setConfirmTarget(null);
+    pending.current = true;
+    setInjectTarget(target);
+    setLaunching(true);
+    setError(undefined);
+    setPathRecovery(undefined);
+    try {
+      await action();
+      // 成功后关闭弹窗：结果由页面内的内联提示呈现（与其它 role="status" 提示同一风格）。
+      onClose(true);
+    } catch (reason) {
+      const code = String(reason).replace(/^Error: /, '');
+      const label = t(target === 'vscode' ? 'codebuddyCn.injectToVSCodeExt' : target === 'jetbrains' ? 'codebuddyCn.injectToJetBrains' : 'codebuddyCn.injectToCli');
+      setError(t('messages.actionFailed', { action: label, error: code }));
+    } finally {
+      pending.current = false;
+      setLaunching(false);
+      setInjectTarget(null);
+    }
+  }
+
   return createPortal(
     <div className="modal-overlay">
       <form
@@ -177,7 +270,7 @@ export function CodebuddyLaunchDialog({
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        onSubmit={(event: FormEvent) => { event.preventDefault(); if (!disabled) void run(false); }}
+        onSubmit={(event: FormEvent) => { event.preventDefault(); if (!disabled && !isInject) void run(false); }}
       >
         <div className="modal-header">
           <span className="client-launch-title-icon" aria-hidden="true"><CodebuddyIcon /></span>
@@ -195,7 +288,7 @@ export function CodebuddyLaunchDialog({
             <span className={`tier-badge account-picker-plan ${planClass}`} title={plan}>{plan}</span>
           </div>
           {onLaunchDesktop && <div className="client-launch-options codebuddy-launch-modes" role="group" aria-label={t('instances.form.launchMode')}>
-            <button type="button" aria-pressed={!isCli} disabled={disabled} onClick={() => selectMode('desktop')}>
+            <button type="button" aria-pressed={!isCli && !isInject} disabled={disabled} onClick={() => selectMode('desktop')}>
               <Monitor size={14} aria-hidden="true" />
               <span title={t('instances.form.launchModeApp')}>{t('instances.form.launchModeApp')}</span>
             </button>
@@ -203,15 +296,19 @@ export function CodebuddyLaunchDialog({
               <Terminal size={14} aria-hidden="true" />
               <span>CLI</span>
             </button>
+            {canInject && <button type="button" aria-pressed={isInject} disabled={disabled} onClick={() => selectMode('inject')}>
+              <Monitor size={14} aria-hidden="true" />
+              <span>{t('codebuddyCn.injectToEditors')}</span>
+            </button>}
           </div>}
-          <PlatformLaunchPathField
+          {!isInject && <PlatformLaunchPathField
             key={pathTarget}
             target={pathTarget}
             disabled={disabled}
             recovery={pathRecovery?.revision}
             onSaving={setPathSaving}
             onSaved={() => { if (pathRecovery) void run(pathRecovery.copy); }}
-          />
+          />}
           {isCli && (
             <div className="codebuddy-launch-cli-fields">
               <CliLaunchFields workingDir={{
@@ -227,7 +324,64 @@ export function CodebuddyLaunchDialog({
                 disabled={disabled} />
             </div>
           )}
-          {!isCli && <ClientInitializationStatus platform={account.region === 'china' ? 'codebuddy_cn' : 'codebuddy'} targetId="__default__" />}
+          {isCli && (
+            <div className="codebuddy-launch-follow">
+              <p className="client-launch-hint">{t('codebuddyCli.followHint')}</p>
+              <div className="codebuddy-follow-row">
+                <span aria-live="polite">
+                  {followStatus
+                    ? t((followStatus.installedProfilePaths.length ?? 0) > 0 ? 'codebuddyCli.followEnabled' : 'codebuddyCli.followDisabled')
+                    : t('common.loading')}
+                </span>
+                {followStatus && (
+                  <button type="button" className="btn btn-secondary" disabled={followBusy}
+                    onClick={() => void toggleTerminalFollow()}>
+                    {followBusy
+                      ? <RefreshCw size={14} className="loading-spinner" />
+                      : null}
+                    {t((followStatus.installedProfilePaths.length ?? 0) > 0 ? 'codebuddyCli.followUninstall' : 'codebuddyCli.followInstall')}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+          {isInject && (
+            <div className="codebuddy-launch-inject">
+              <p className="client-launch-hint">{t('codebuddyCn.injectHint')}</p>
+              {onInjectVscodeExt && (
+                <button type="button" className="btn btn-primary codebuddy-inject-target" disabled={disabled} onClick={(event) => requestInject('vscode', event.currentTarget)}>
+                  {injectTarget === 'vscode' ? <RefreshCw size={16} className="loading-spinner" /> : <Monitor size={16} aria-hidden="true" />}
+                  {t('codebuddyCn.injectToVSCodeExt')}
+                </button>
+              )}
+              {onInjectJetBrains && (
+                <button type="button" className="btn btn-primary codebuddy-inject-target" disabled={disabled} onClick={(event) => requestInject('jetbrains', event.currentTarget)}>
+                  {injectTarget === 'jetbrains' ? <RefreshCw size={16} className="loading-spinner" /> : <Monitor size={16} aria-hidden="true" />}
+                  {t('codebuddyCn.injectToJetBrains')}
+                </button>
+              )}
+              {onInjectCli && (
+                <button type="button" className="btn btn-primary codebuddy-inject-target" disabled={disabled} onClick={(event) => requestInject('cli', event.currentTarget)}>
+                  {injectTarget === 'cli' ? <RefreshCw size={16} className="loading-spinner" /> : <Terminal size={16} aria-hidden="true" />}
+                  {t('codebuddyCn.injectToCli')}
+                </button>
+              )}
+              {confirmTarget && (
+                <section className="codebuddy-inject-confirm" aria-labelledby={confirmHintId}>
+                  <strong>
+                    {t(confirmTarget === 'vscode' ? 'codebuddyCn.injectToVSCodeExt' : confirmTarget === 'jetbrains' ? 'codebuddyCn.injectToJetBrains' : 'codebuddyCn.injectToCli')}
+                  </strong>
+                  <p id={confirmHintId}>{t(confirmTarget === 'cli' ? 'codebuddyCn.injectConfirmCli' : 'codebuddyCn.injectConfirm')}</p>
+                  <div className="codebuddy-inject-confirm-actions">
+                    <button type="button" className="btn btn-secondary" onClick={cancelInject}>{t('common.cancel')}</button>
+                    <button type="button" className="btn btn-primary" ref={confirmButton} aria-describedby={confirmHintId}
+                      onClick={() => void runInject()}>{t('common.confirm')}</button>
+                  </div>
+                </section>
+              )}
+            </div>
+          )}
+          {!isCli && !isInject && <ClientInitializationStatus platform={account.region === 'china' ? 'codebuddy_cn' : 'codebuddy'} targetId="__default__" />}
           <ModalErrorMessage
             message={error ?? (isCli && directoryReadFailed
               ? t('codebuddyCli.errors.storageError')
@@ -242,10 +396,10 @@ export function CodebuddyLaunchDialog({
             {commandCopied ? <Check size={16} /> : <Copy size={16} />}
             {t(commandCopied ? 'common.copied' : 'common.copy')}
           </button>}
-          <button type="submit" className="btn btn-primary" disabled={disabled || directoryPending}>
+          {!isInject && <button type="submit" className="btn btn-primary" disabled={disabled || directoryPending}>
             {launching ? <RefreshCw size={16} className="loading-spinner" /> : <LaunchIcon size={16} />}
             {launching ? t('common.loading') : launchLabel}
-          </button>
+          </button>}
         </div>
       </form>
     </div>,

@@ -2,6 +2,10 @@ use super::{quota::QuotaData, token::TokenData};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
+#[path = "antigravity_agy_quota.rs"]
+mod agy_quota;
+use agy_quota::AgyQuotaCheck;
+
 /// 账号数据结构
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Account {
@@ -31,11 +35,14 @@ pub struct Account {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_error: Option<QuotaErrorInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agy_quota_check: Option<AgyQuotaCheck>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage_updated_at: Option<i64>,
     pub created_at: i64,
     pub last_used: i64,
-    /// Antigravity 账号自定义出口代理；空 = 跟随设置中的全局代理。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Legacy Antigravity exit URL (may contain credentials). Never serialized to IPC, exports or
+    /// websocket clients; only `modules::account::storage_value` writes it into the encrypted file.
+    #[serde(default, skip_serializing)]
     pub egress_proxy_url: Option<String>,
 }
 
@@ -55,6 +62,7 @@ impl Account {
             disabled_at: None,
             protected_models: HashSet::new(),
             quota_error: None,
+            agy_quota_check: None,
             usage_updated_at: None,
             created_at: now,
             last_used: now,

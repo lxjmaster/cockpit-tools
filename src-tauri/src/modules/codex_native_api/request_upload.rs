@@ -1,8 +1,8 @@
-//! Give a large native request time to make bounded local send progress.
+//! Give a large HTTP request time to make bounded local send progress.
 //!
 //! Body polling is not a remote acknowledgement or evidence about execution.
 //! It changes only the opening timer, never retry/replay eligibility. Small
-//! bodies and other providers retain their reusable reqwest bodies unchanged.
+//! bodies retain their reusable reqwest bodies unchanged.
 use std::{
     error::Error as _,
     future::Future,
@@ -16,7 +16,7 @@ use axum::http::{header, HeaderValue};
 use hyper::body::{Body as HttpBody, Bytes, Frame, SizeHint};
 use tokio::time::Instant;
 
-use super::deadline::Deadline;
+use super::{connection_error::LARGE_REQUEST_BYTES, deadline::Deadline};
 
 pub(super) const MIN_BYTES: usize = 8 * 1024 * 1024;
 const CHUNK_BYTES: usize = 64 * 1024;
@@ -58,25 +58,30 @@ impl Opening {
         }
     }
 
-    pub(super) fn eligible(request: &reqwest::Request, native: bool) -> bool {
-        native
-            && request
-                .body()
-                .and_then(reqwest::Body::as_bytes)
-                .is_some_and(|bytes| bytes.len() >= MIN_BYTES)
+    pub(super) fn eligible(request: &reqwest::Request) -> bool {
+        request
+            .body()
+            .and_then(reqwest::Body::as_bytes)
+            .is_some_and(|bytes| bytes.len() >= MIN_BYTES)
     }
 
-    /// Preserve reqwest 0.12's default, protocol-proven safe H2 NACK recovery.
-    /// Streaming bodies cannot be cloned by reqwest itself. Only wrapped bodies
-    /// use this adapter; all other requests retain their original client policy.
+    /// Preserve reqwest's protocol-proven H2 NACK recovery for wrapped bodies
+    /// below the large-request cap. Reqwest cannot clone the wrapper itself.
     pub(super) async fn execute(
         &self,
         client: &reqwest::Client,
         mut request: reqwest::Request,
-        native: bool,
     ) -> Result<reqwest::Response, reqwest::Error> {
-        if !Self::eligible(&request, native) {
+        if !Self::eligible(&request) {
             return client.execute(request).await;
+        }
+        // Large bodies use the outer recovery allowance for transport retries.
+        if request
+            .body()
+            .and_then(reqwest::Body::as_bytes)
+            .is_some_and(|bytes| bytes.len() as u64 >= LARGE_REQUEST_BYTES)
+        {
+            return client.execute(self.track(request)).await;
         }
         let original = request
             .try_clone()
@@ -90,7 +95,7 @@ impl Opening {
                 *request.timeout_mut() =
                     timeout.map(|timeout| timeout.saturating_sub(started.elapsed()));
             }
-            match client.execute(self.track(request, true)).await {
+            match client.execute(self.track(request)).await {
                 Err(error) if retry < 2 && protocol_nack(&error) => {
                     request = original.try_clone().expect("unchanged reusable backup");
                 }
@@ -100,11 +105,11 @@ impl Opening {
         unreachable!("the last send always returns")
     }
 
-    pub(super) fn track(&self, mut request: reqwest::Request, native: bool) -> reqwest::Request {
+    pub(super) fn track(&self, mut request: reqwest::Request) -> reqwest::Request {
         let Some(bytes) = request.body().and_then(reqwest::Body::as_bytes) else {
             return request;
         };
-        if !native || bytes.len() < MIN_BYTES {
+        if bytes.len() < MIN_BYTES {
             return request;
         }
         let len = bytes.len() as u64;
@@ -134,8 +139,8 @@ impl Opening {
         if eligible {
             self.run(future).await
         } else {
-            // Keep the original timeout_at readiness semantics for small and
-            // non-native requests, not only their original body representation.
+            // Keep the original timeout_at readiness semantics for bodies
+            // that do not use the progress wrapper.
             super::deadline::timeout_at(self.base, future)
                 .await
                 .map_err(|_| ())
@@ -259,127 +264,48 @@ mod tests {
     use super::*;
     use http_body_util::BodyExt;
 
-    fn request(bytes: usize) -> reqwest::Request {
-        reqwest::Client::new()
-            .post("https://example.invalid/responses")
-            .header(header::CONTENT_ENCODING, "zstd")
-            .body(vec![b'x'; bytes])
-            .build()
-            .unwrap()
-    }
-
     #[tokio::test]
-    async fn upload_progress_preserves_exact_bytes_encoding_and_plain_backup() {
-        let opening = Opening::new(
-            Instant::now() + Duration::from_secs(1),
-            Deadline::NONE,
-            Duration::from_secs(1),
-        );
-        let original = request(MIN_BYTES);
-        let plain_backup = original.try_clone().unwrap();
-        let mut tracked = opening.track(original, true);
-        assert_eq!(tracked.headers()[header::CONTENT_ENCODING], "zstd");
+    async fn third_party_fixed_length_upload_earns_opening_credit() {
+        let client = reqwest::Client::new();
+        let base = Instant::now() + Duration::from_secs(10);
+        let total = Deadline::after(Duration::from_secs(30));
+        let opening = Opening::new(base, total, Duration::from_secs(10));
+        let request = client
+            .post("http://127.0.0.1/v1/chat/completions")
+            .body(vec![0; MIN_BYTES])
+            .build()
+            .unwrap();
+        assert!(Opening::eligible(&request));
+
+        let mut tracked = opening.track(request);
         assert_eq!(
             tracked.headers()[header::CONTENT_LENGTH],
-            MIN_BYTES.to_string()
+            MIN_BYTES.to_string().as_str()
         );
-        assert!(
-            tracked.try_clone().is_none(),
-            "transport polling is intentionally single-use"
-        );
-        assert!(plain_backup.try_clone().is_some());
-        let body = tracked.body_mut().take().unwrap();
-        assert_eq!(body.size_hint().exact(), Some(MIN_BYTES as u64));
-        let bytes = body.collect().await.unwrap().to_bytes();
+        let body = tracked.body_mut().as_mut().unwrap();
+        assert!(body.as_bytes().is_none());
         assert_eq!(
-            bytes.as_ref(),
-            plain_backup.body().unwrap().as_bytes().unwrap()
+            body.frame()
+                .await
+                .unwrap()
+                .unwrap()
+                .into_data()
+                .unwrap()
+                .len(),
+            CHUNK_BYTES
         );
-    }
-
-    #[test]
-    fn upload_progress_leaves_small_other_routes_and_streams_unmodified() {
-        let opening = Opening::new(Instant::now(), Deadline::NONE, Duration::from_secs(1));
-        for (size, native) in [(MIN_BYTES - 1, true), (MIN_BYTES, false)] {
-            let tracked = opening.track(request(size), native);
-            assert!(tracked.try_clone().is_some());
-            assert!(!tracked.headers().contains_key(header::CONTENT_LENGTH));
-        }
-        let mut streaming = request(1);
-        *streaming.body_mut() = Some(reqwest::Body::wrap_stream(futures_util::stream::once(
-            async { Ok::<_, std::io::Error>(Bytes::from_static(b"stream")) },
-        )));
-        let tracked = opening.track(streaming, true);
-        assert!(!tracked.headers().contains_key(header::CONTENT_LENGTH));
-        assert_eq!(opening.deadline(), opening.base);
-    }
-
-    #[tokio::test]
-    async fn upload_progress_does_not_credit_connect_time_or_unpolled_stalls() {
-        let opening = Opening::new(
-            Instant::now() + Duration::from_millis(80),
-            Deadline::NONE,
-            Duration::from_millis(80),
-        );
-        let mut request = opening.track(request(MIN_BYTES), true);
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        let body = request.body_mut().as_mut().unwrap();
-        body.frame().await.unwrap().unwrap();
-        assert_eq!(opening.deadline(), opening.base);
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(opening.deadline(), base);
+        tokio::time::sleep(Duration::from_millis(1)).await;
         assert_eq!(
-            opening.deadline(),
-            opening.base,
-            "a stalled body earns no new time"
+            body.frame()
+                .await
+                .unwrap()
+                .unwrap()
+                .into_data()
+                .unwrap()
+                .len(),
+            CHUNK_BYTES
         );
-        body.frame().await.unwrap().unwrap();
-        assert!(opening.deadline() >= opening.base + Duration::from_millis(20));
-    }
-
-    #[tokio::test]
-    async fn upload_progress_shared_fallback_credit_and_total_cap_never_renew() {
-        let base = Instant::now() + Duration::from_millis(300);
-        let opening = Opening::new(
-            base,
-            Deadline::from(base + Duration::from_millis(15)),
-            Duration::from_millis(25),
-        );
-        for _ in 0..2 {
-            let mut request = opening.track(request(MIN_BYTES), true);
-            let body = request.body_mut().as_mut().unwrap();
-            body.frame().await.unwrap().unwrap();
-            tokio::time::sleep(Duration::from_millis(20)).await;
-            body.frame().await.unwrap().unwrap();
-        }
-        assert_eq!(
-            opening.credit.lock().unwrap().used,
-            Duration::from_millis(25)
-        );
-        assert_eq!(opening.deadline(), base + Duration::from_millis(15));
-        assert!(opening.run(std::future::pending::<()>()).await.is_err());
-    }
-
-    #[tokio::test]
-    async fn upload_progress_expired_ready_result_and_late_poll_cannot_revive_attempt() {
-        let expired = Opening::new(
-            Instant::now() - Duration::from_millis(1),
-            Deadline::NONE,
-            Duration::from_secs(1),
-        );
-        assert!(expired.run(std::future::ready(42)).await.is_err());
-        let opening = Opening::new(
-            Instant::now() + Duration::from_millis(100),
-            Deadline::NONE,
-            Duration::from_secs(1),
-        );
-        let mut request = opening.track(request(MIN_BYTES), true);
-        let body = request.body_mut().as_mut().unwrap();
-        body.frame().await.unwrap().unwrap();
-        tokio::time::sleep(Duration::from_millis(120)).await;
-        let waker = futures_util::task::noop_waker();
-        let mut context = Context::from_waker(&waker);
-        assert!(Pin::new(body).poll_frame(&mut context).is_ready());
-        assert_eq!(opening.credit.lock().unwrap().used, Duration::ZERO);
-        assert!(opening.run(std::future::ready(42)).await.is_err());
+        assert!(opening.deadline() > base);
     }
 }

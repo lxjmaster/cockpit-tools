@@ -1723,7 +1723,7 @@ async fn go_limits_host_ignores_legacy_total_timeout_and_wait_queue_releases_on_
     collection.max_account_concurrency = 1;
     collection.account_concurrency_wait_ms = 10_000;
     let accounts = [native_test_account()];
-    let (_, busy) = native_acquire_account_concurrency_permit(&host, &collection, &accounts, true).await.unwrap();
+    let (_, busy, _) = native_acquire_account_concurrency_permit(&host, &collection, &accounts, true).await.unwrap();
     let mut waiting = Box::pin(native_acquire_account_concurrency_permit(&host, &collection, &accounts, true));
     tokio::select! {
         result = &mut waiting => panic!("occupied account unexpectedly resolved: {}", result.is_ok()),

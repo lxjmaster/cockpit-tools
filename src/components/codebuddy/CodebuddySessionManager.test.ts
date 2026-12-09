@@ -1,141 +1,128 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { loadHookModule, settlePromises } from '../../../tests/helpers/reactHookHarness';
+import { isValidElement, type ReactElement } from 'react';
+import { deferred, loadHookModule, settlePromises } from '../../../tests/helpers/reactHookHarness';
+import type { CodebuddySessionOverview } from '../../services/codebuddySessionService';
 
-type Element = { type: unknown; props: Record<string, unknown> };
-
-function elements(value: unknown): Element[] {
-  if (Array.isArray(value)) return value.flatMap(elements);
-  if (!value || typeof value !== 'object' || !('props' in value)) return [];
-  const element = value as Element;
-  return [element, ...elements(element.props.children)];
+function elements(node: unknown): ReactElement<Record<string, any>>[] {
+  if (Array.isArray(node)) return node.flatMap(elements);
+  if (!isValidElement<Record<string, any>>(node)) return [];
+  return [node, ...elements(node.props.children)];
 }
 
-test('WorkBuddy session read errors are visible and refresh can retry an empty list', async () => {
-  let failure: string | null = 'invalid SQLite database';
-  let partial = false;
-  const t = (key: string, options?: { error: string }) => options?.error ?? key;
-  const harness = loadHookModule(new URL('./CodebuddySessionManager.tsx', import.meta.url), {
-    'react-i18next': { useTranslation: () => ({ t, i18n: { language: 'en' } }) },
-    '../SingleSelectDropdown': { SingleSelectDropdown: 'select' },
-    '../ModalErrorMessage': { ModalErrorMessage: 'load-error' },
+test('session search stays editable during a lookup and ignores superseded results', async (t) => {
+  const requests: { keyword?: string; status?: string; result: ReturnType<typeof deferred<CodebuddySessionOverview>> }[] = [];
+  const Dropdown = () => null;
+  let debounce: () => void = () => assert.fail('expected a pending search');
+  const h = loadHookModule(new URL('./CodebuddySessionManager.tsx', import.meta.url), {
+    'react-i18next': { useTranslation: () => ({
+      i18n: { language: 'en' },
+      t: (key: string, options?: { error?: string }) => options?.error ?? key,
+    }) },
+    '../SingleSelectDropdown': { SingleSelectDropdown: Dropdown },
     '../../services/codebuddySessionService': {
-      async codebuddyListSessionOverview() {
-        if (failure) throw new Error(failure);
-        if (partial) return {
-          sessions: [{ conversationId: 'test', cwd: '/healthy-workspace', userId: '', status: '', updatedAt: null, locations: [] }],
-          warnings: ['Managed instance: invalid SQLite database'],
-        };
-        return { sessions: [], warnings: [] };
+      codebuddyListSessionOverview(_: string, query: { keyword?: string; status?: string }) {
+        const result = deferred<CodebuddySessionOverview>();
+        requests.push({ ...query, result });
+        return result.promise;
       },
     },
-  });
-  harness.render(() => harness.exports.CodebuddySessionManager({ platform: 'workbuddy' }));
+  }, { setTimeout: (callback: () => void) => { debounce = callback; return 1; }, clearTimeout() {} });
+  t.after(h.unmount);
+  h.render(() => h.exports.CodebuddySessionManager({ platform: 'cn' }));
+  function control(type: unknown, className?: string) {
+    const node = elements(h.flush()).find((item) =>
+      item.type === type && (!className || item.props.className?.includes(className)));
+    assert.ok(node);
+    return node.props;
+  }
+  requests[0].result.resolve({ sessions: [], warnings: [] });
   await settlePromises();
+  control('input').onChange({ target: { value: 'design' } });
+  debounce();
+  assert.ok(!control('input').disabled);
+  assert.equal(requests[1].keyword, 'design');
+  const clear = control('button', 'search-button');
+  assert.ok(!clear.disabled);
+  clear.onClick();
+  const filter = control(Dropdown);
+  assert.ok(!filter.disabled);
+  filter.onChange('Completed');
+  assert.equal(control('input').value, '');
+  const latest = requests[requests.length - 1];
+  assert.equal(latest.keyword, undefined);
+  assert.equal(latest.status, 'Completed');
 
-  const failed = elements(harness.flush());
-  assert.match(String(failed.find(element => element.type === 'load-error')?.props.message), /invalid SQLite database/);
-  assert.ok(!failed.some(element => element.props.children === 'codebuddy.sessionManager.noSessions'));
-
-  failure = null;
-  const refresh = failed.find(element => element.type === 'button' && element.props.title === 'common.refresh');
-  const reload = refresh?.props.onClick as (() => Promise<void>) | undefined;
-  assert.ok(reload);
-  await reload();
-
-  const recovered = elements(harness.flush());
-  assert.equal(recovered.find(element => element.type === 'load-error')?.props.message, null);
-  assert.ok(recovered.some(element => element.props.children === 'codebuddy.sessionManager.noSessions'));
-
-  partial = true;
-  await reload();
-  const partialList = elements(harness.flush());
-  assert.match(String(partialList.find(element => element.type === 'load-error')?.props.message), /Managed instance/);
-  assert.ok(partialList.some(element => element.props.children === 'healthy-workspace'));
-  harness.unmount();
+  latest.result.resolve({ sessions: [], warnings: ['latest'] });
+  await settlePromises();
+  requests[1].result.reject(new Error('stale error'));
+  await settlePromises();
+  assert.ok(!control('button', 'action-button').disabled);
+  assert.ok(elements(h.flush()).some((item) => item.props.message === 'latest'));
 });
 
-test('WorkBuddy rebind selects one instance, keeps failed drafts, and reloads after success', async () => {
-  const requests: string[][] = [];
-  let loads = 0;
-  let finish: ((count: number) => void) | undefined;
-  let fail: ((error: Error) => void) | undefined;
-  const harness = loadHookModule(new URL('./CodebuddySessionManager.tsx', import.meta.url), {
-    'react-i18next': { useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) },
-    '@tauri-apps/plugin-dialog': {
-      async open(opts: { directory: boolean; multiple: boolean }) {
-        assert.equal(opts.directory, true);
-        assert.equal(opts.multiple, false);
-        return '/workspace/renamed';
-      },
-    },
-    '../SingleSelectDropdown': { SingleSelectDropdown: 'select' },
-    '../ModalErrorMessage': { ModalErrorMessage: 'rebind-error' },
+test('session ID copy waits for the clipboard and offers the full ID on failure', async (t) => {
+  const sessionId = 'session-fixture-long-enough-to-be-truncated';
+  const otherId = 'session-two';
+  const sessions = [sessionId, otherId].map((conversationId, index) => ({
+    conversationId, title: `Session ${index + 1}`, cwd: '/project',
+    status: 'Completed', locations: [],
+  }));
+  const writes: { id: string; result: ReturnType<typeof deferred<void>> }[] = [];
+  let resetFeedback: () => void = () => assert.fail('expected a timer to reset the success indicator');
+  const h = loadHookModule(new URL('./CodebuddySessionManager.tsx', import.meta.url), {
+    'react-i18next': { useTranslation: () => ({
+      i18n: { language: 'en' }, t: (key: string) => key,
+    }) },
+    '../SingleSelectDropdown': { SingleSelectDropdown: () => null },
     '../../services/codebuddySessionService': {
-      async codebuddyListSessionOverview() {
-        loads += 1;
-        return {
-          warnings: [],
-          sessions: [{
-            conversationId: 'session',
-            title: 'local history',
-            cwd: loads === 1 ? '/workspace/old' : '/workspace/renamed',
-            locations: [
-              { instanceId: 'workbuddy', instanceName: 'WorkBuddy', local: true },
-              { instanceId: 'managed', instanceName: 'Managed instance', local: true },
-              { instanceId: 'cloud', instanceName: 'Cloud only', local: false },
-            ],
-          }],
-        };
-      },
-      workbuddyRebindWorkspace(...args: string[]) {
-        requests.push(args);
-        return new Promise<number>((resolve, reject) => {
-          finish = resolve;
-          fail = reject;
-        });
-      },
+      codebuddyListSessionOverview: async () => ({ sessions, warnings: [] }),
     },
+  }, {
+    navigator: { clipboard: { writeText(id: string) {
+      const result = deferred<void>();
+      writes.push({ id, result });
+      return result.promise;
+    } } },
+    window: { setTimeout(callback: () => void) { resetFeedback = callback; return 1; }, clearTimeout() {} },
   });
-  const key = 'codebuddy.sessionManager.rebind';
-  const current = () => elements(harness.flush());
-  harness.render(() => harness.exports.CodebuddySessionManager({ platform: 'workbuddy' }));
+  t.after(h.unmount);
+  h.render(() => h.exports.CodebuddySessionManager({ platform: 'workbuddy' }));
   await settlePromises();
-  const launch = current().find((el) => el.type === 'button' && el.props.children === key + '.title');
-  assert.ok(launch);
-  (launch.props.onClick as () => void)();
 
-  const instance = current().find((el) => el.type === 'select' && el.props.ariaLabel === key + '.instance');
-  assert.ok(instance);
-  assert.equal((instance.props.options as unknown[]).length, 2);
-  (instance.props.onChange as (value: string) => void)('managed');
+  const tree = () => elements(h.flush());
+  const expand = tree().find((node) => node.props.className === 'codex-session-folder__expand');
+  assert.ok(expand);
+  expand.props.onClick();
+  const copyButton = (index: number) => tree().filter((node) =>
+    node.props.className?.startsWith('codex-session-row__copy-button'))[index].props;
+  const fallback = () => tree().find((node) =>
+    node.type === 'input' && node.props.readOnly && node.props.value === sessionId);
+  const isCopied = () => copyButton(0).className.includes('is-copied');
 
-  const choose = current().find((el) => el.type === 'button' && el.props.children === key + '.choose');
-  assert.ok(choose);
-  await (choose.props.onClick as () => Promise<void>)();
-  assert.ok(current().some((el) => el.props.children === '/workspace/renamed'));
-
-  const submit = () => {
-    const form = current().find((el) => el.type === 'form');
-    assert.ok(form);
-    const onSubmit = form.props.onSubmit as (event: { preventDefault: () => void }) => void;
-    onSubmit({ preventDefault() {} });
-  };
-  submit();
-  submit();
-  assert.deepEqual(requests, [['managed', '/workspace/old', '/workspace/renamed']]);
-  fail?.(new Error('target contains a different transcript'));
+  copyButton(0).onClick();
+  assert.equal(writes[0].id, sessionId);
+  assert.equal(isCopied(), false, 'the checkmark must wait for the write to finish');
+  copyButton(1).onClick();
+  assert.equal(writes.length, 1, 'another click must not race the pending clipboard write');
+  writes[0].result.reject(new Error('clipboard access denied'));
   await settlePromises();
-  assert.ok(current().some((el) => String(el.props.message).includes('different transcript')));
-  assert.ok(current().some((el) => el.props.children === '/workspace/renamed'));
-  assert.equal(loads, 1);
+  assert.equal(isCopied(), false);
+  const field = fallback();
+  assert.ok(field);
+  assert.equal(field.props.title, sessionId);
+  const select = t.mock.fn();
+  field.props.onFocus({ currentTarget: { select } });
+  assert.equal(select.mock.callCount(), 1);
+  assert.ok(tree().some((node) => node.props.role === 'alert' &&
+    node.props.children === 'common.shared.export.copyFailed'));
 
-  submit();
-  finish?.(4);
+  copyButton(0).onClick();
+  assert.equal(writes[1].id, sessionId);
+  writes[1].result.resolve();
   await settlePromises();
-  assert.equal(requests.length, 2);
-  assert.equal(loads, 2);
-  assert.ok(!current().some((el) => el.type === 'form'));
-  assert.ok(current().some((el) => el.props.role === 'status' && el.props.children === key + '.success'));
-  harness.unmount();
+  assert.equal(isCopied(), true);
+  assert.equal(fallback(), undefined);
+  resetFeedback();
+  assert.equal(isCopied(), false);
 });

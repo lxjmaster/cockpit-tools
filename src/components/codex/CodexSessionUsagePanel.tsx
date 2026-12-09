@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { listen } from '@tauri-apps/api/event';
 import { confirm as confirmDialog } from '@tauri-apps/plugin-dialog';
-import { ChevronRight, RefreshCw, RotateCcw, X } from 'lucide-react';
+import { ChartNoAxesCombined, ChevronRight, RefreshCw, RotateCcw, X } from 'lucide-react';
 import { SingleSelectDropdown, type SingleSelectOption } from '../SingleSelectDropdown';
 import * as codexInstanceService from '../../services/codexInstanceService';
 import { getCodexProfileLifetimeTokens } from '../../services/codexService';
@@ -33,11 +33,22 @@ import { previewDurableUiSetting } from '../../utils/durableUiSettings';
 import { useCodexProxyAccountName } from './useCodexProxyExitEditor';
 import { CodexAccountPlanBadge } from './CodexAccountPlanBadge';
 import { CodexSessionUsageRequests, usageProjectLabel } from './CodexSessionUsageRequests';
+import {
+  UsageShareBar,
+  usageGrayscaleTone,
+  type UsageShareSegment,
+} from '../usage/UsageShareBar';
+import '../usage/usageEditorial.css';
 
 const ANALYSIS = 'codex.sessionUsage.analysis';
 type UsageTab = 'requests' | 'model' | 'instance' | 'project';
 type UsageSort = 'totalTokens' | 'requestCount' | 'estimatedCostUsd';
 
+function getCompleteSessionUsageCost(report: CodexSessionUsageReport | null) {
+  // The backend sum includes only models with known prices.
+  if (report?.byModel.some((row) => row.estimatedCostUsd == null)) return undefined;
+  return report?.totals.estimatedCostUsd;
+}
 
 function TokenAmount({
   value,
@@ -109,7 +120,7 @@ export function CodexProfileUsageTotal({ lang }: { lang: string }) {
       </div>
       {accountId ? (
         <div className="codex-session-usage__profile-controls">
-          <SingleSelectDropdown
+          <SingleSelectDropdown variant="compact"
             value={accountId}
             options={options}
             ariaLabel={t('codex.sessionUsage.comparison.account')}
@@ -274,6 +285,7 @@ export function CodexSessionUsageSummary({
   const trusted = hasTrustedSessionUsageCache(report);
   const status = resolveSessionUsageSummaryStatus(loadState, trusted);
   const totals = report?.totals;
+  const referenceCost = getCompleteSessionUsageCost(report);
   const metrics = [
     [
       t('codex.sessionUsage.summary.input', '输入'),
@@ -298,6 +310,7 @@ export function CodexSessionUsageSummary({
       trusted
         ? formatSessionUsageTokensShort(totals?.totalTokens ?? 0, lang, 2)
         : SESSION_USAGE_SUMMARY_PENDING,
+      true,
     ],
     [
       t('codex.sessionUsage.summary.requests', '请求'),
@@ -307,42 +320,49 @@ export function CodexSessionUsageSummary({
     ],
     [
       t('codex.sessionUsage.summary.cost', '费用'),
-      trusted
-        ? formatSessionUsageCostUsd(totals?.estimatedCostUsd)
+      trusted && referenceCost != null
+        ? formatSessionUsageCostUsd(referenceCost)
         : SESSION_USAGE_SUMMARY_PENDING,
+      undefined,
+      trusted ? t(referenceCost == null ? `${ANALYSIS}.unpriced` : `${ANALYSIS}.costHelp`) : undefined,
     ],
   ] as const;
 
   return (
-    <div className="codex-session-usage-summary">
-      <div className="codex-session-usage-summary__title">
-        {t(`codex.sessionUsage.range.${range}`)}
-        {status ? (
-          <span
-            className={`codex-session-usage-summary__status is-${status}`}
-            role="status"
-          >
-            {status === 'scanning'
-              ? t('codex.sessionUsage.summary.scanning', '扫描中')
-              : t('codex.sessionUsage.summary.updating', '更新中')}
-          </span>
-        ) : null}
+    <div className="codex-usage-summary-container">
+      <div className="codex-session-usage-summary">
+        <div className="codex-session-usage-summary__title">
+          {t(`codex.sessionUsage.range.${range}`)}
+          {status ? (
+            <span
+              className={`codex-session-usage-summary__status is-${status}`}
+              role="status"
+            >
+              {status === 'scanning'
+                ? t('codex.sessionUsage.summary.scanning', '扫描中')
+                : t('codex.sessionUsage.summary.updating', '更新中')}
+            </span>
+          ) : null}
+        </div>
+        <div className="codex-session-usage-summary__metrics">
+          {metrics.map(([label, value, isTotal, title]) => (
+            <span key={label} className="codex-session-usage-summary__metric" data-total={isTotal} title={title}>
+              <em>{label}</em>
+              <strong className={trusted ? undefined : 'is-pending'}>{value}</strong>
+            </span>
+          ))}
+        </div>
+        <button
+          type="button"
+          className="btn btn-sm btn-secondary codex-session-usage-summary__detail"
+          aria-label={t('codex.sessionUsage.summary.detail', '详情')}
+          title={t('codex.sessionUsage.summary.detail', '详情')}
+          onClick={onOpenDetail}
+        >
+          <ChartNoAxesCombined size={14} aria-hidden="true" />
+          <span>{t('codex.sessionUsage.summary.detail', '详情')}</span>
+        </button>
       </div>
-      <div className="codex-session-usage-summary__metrics">
-        {metrics.map(([label, value]) => (
-          <span key={label} className="codex-session-usage-summary__metric">
-            <em>{label}</em>
-            <strong className={trusted ? undefined : 'is-pending'}>{value}</strong>
-          </span>
-        ))}
-      </div>
-      <button
-        type="button"
-        className="btn btn-sm btn-secondary codex-session-usage-summary__detail"
-        onClick={onOpenDetail}
-      >
-        {t('codex.sessionUsage.summary.detail', '详情')}
-      </button>
     </div>
   );
 }
@@ -581,8 +601,64 @@ export function CodexSessionUsagePanel({
   };
 
   const totals = report?.totals;
-  const missingPrice = report?.byModel.some((row) => row.estimatedCostUsd == null);
+  const referenceCost = getCompleteSessionUsageCost(report);
+  const costText = referenceCost != null ? formatSessionUsageCostUsd(referenceCost) : undefined;
   const hasData = (totals?.requestCount ?? 0) > 0;
+
+  const tokenTypeShareSegments = useMemo<UsageShareSegment[]>(() => {
+    if (!totals || totals.totalTokens <= 0) return [];
+    const cachedInput = Math.min(totals.cachedInputTokens, totals.inputTokens);
+    const uncachedInput = Math.max(0, totals.inputTokens - cachedInput);
+    const items = [
+      {
+        id: 'cached',
+        label: t('codex.sessionUsage.cards.cached'),
+        value: cachedInput,
+      },
+      {
+        id: 'input',
+        label: t('usageEditorial.uncachedInput', 'Uncached Input'),
+        value: uncachedInput,
+      },
+      {
+        id: 'output',
+        label: t('codex.sessionUsage.cards.output'),
+        value: totals.outputTokens,
+      },
+    ];
+    return items
+      .filter((item) => item.value > 0)
+      .map((item, idx) => ({
+        id: item.id,
+        label: item.label,
+        value: item.value,
+        color: usageGrayscaleTone(idx),
+      }));
+  }, [t, totals]);
+
+  const modelShareSegments = useMemo<UsageShareSegment[]>(() => {
+    const models = [...(report?.byModel ?? [])].sort((a, b) => b.totalTokens - a.totalTokens);
+    if (models.length === 0) return [];
+    const top = models.slice(0, 4);
+    const rest = models.slice(4).reduce((sum, row) => sum + row.totalTokens, 0);
+    const segments: UsageShareSegment[] = top
+      .filter((row) => row.totalTokens > 0)
+      .map((row, idx) => ({
+        id: row.key,
+        label: row.label,
+        value: row.totalTokens,
+        color: usageGrayscaleTone(idx),
+      }));
+    if (rest > 0) {
+      segments.push({
+        id: '__other__',
+        label: t('usageEditorial.other', 'Other'),
+        value: rest,
+        color: usageGrayscaleTone(segments.length),
+      });
+    }
+    return segments;
+  }, [report?.byModel, t]);
   const lastSyncedLabel = formatRelativeSyncTime(report?.lastSyncedAt, isZh);
   const error = scanError || readError;
   const isTodayRange = range === 'today';
@@ -674,7 +750,7 @@ export function CodexSessionUsagePanel({
       <div className="codex-session-usage__toolbar">
         <label className="codex-session-usage__field">
           <span>{t('codex.sessionUsage.range.label', '时间范围')}</span>
-          <SingleSelectDropdown
+          <SingleSelectDropdown variant="compact"
             value={range}
             options={rangeOptions}
             onChange={(value) => {
@@ -688,7 +764,7 @@ export function CodexSessionUsagePanel({
         </label>
         <label className="codex-session-usage__field">
           <span>{t('codex.sessionUsage.instance.label', '实例')}</span>
-          <SingleSelectDropdown
+          <SingleSelectDropdown variant="compact"
             value={instanceId}
             options={instanceOptions}
             onChange={setInstanceId}
@@ -699,14 +775,14 @@ export function CodexSessionUsagePanel({
         </label>
         <div className="codex-session-usage__field">
           <span>{t('codex.sessionUsage.tables.modelName')}</span>
-          <SingleSelectDropdown value={model} options={modelOptions} onChange={setModel}
+          <SingleSelectDropdown variant="compact" value={model} options={modelOptions} onChange={setModel}
             ariaLabel={t('codex.sessionUsage.tables.modelName')}
             search={{ label: t('common.search'), emptyLabel: t(`${ANALYSIS}.noResults`) }}
           />
         </div>
         <div className="codex-session-usage__field">
           <span>{t(`${ANALYSIS}.project`)}</span>
-          <SingleSelectDropdown value={project === undefined ? '' : `project:${project}`}
+          <SingleSelectDropdown variant="compact" value={project === undefined ? '' : `project:${project}`}
             options={projectOptions} onChange={(value) => setProject(value ? value.slice('project:'.length) : undefined)}
             ariaLabel={t(`${ANALYSIS}.project`)}
             search={{ label: t('common.search'), emptyLabel: t(`${ANALYSIS}.noResults`) }}
@@ -796,8 +872,8 @@ export function CodexSessionUsagePanel({
           </div>
           <div>
             <dt>{t(`${ANALYSIS}.referenceCost`)}</dt>
-            <dd title={t(missingPrice ? `${ANALYSIS}.unpriced` : `${ANALYSIS}.costHelp`)}>
-              {!totals || missingPrice ? '—' : formatSessionUsageCostUsd(totals.estimatedCostUsd)}
+            <dd title={t(totals && costText == null ? `${ANALYSIS}.unpriced` : `${ANALYSIS}.costHelp`)}>
+              {costText ?? '—'}
             </dd>
           </div>
           {([
@@ -811,6 +887,27 @@ export function CodexSessionUsagePanel({
             </div>
           ))}
         </dl>
+        {tokenTypeShareSegments.length > 0 || modelShareSegments.length > 0 ? (
+          <div className="codex-session-usage__share-wrap">
+            <div className="usage-editorial-shares">
+              {tokenTypeShareSegments.length > 0 ? (
+                <UsageShareBar
+                  title={t('usageEditorial.tokensByType', 'Tokens by Type')}
+                  segments={tokenTypeShareSegments}
+                  formatValue={(value) => formatSessionUsageTokensShort(value, lang, 1)}
+                />
+              ) : null}
+              {modelShareSegments.length > 0 ? (
+                <UsageShareBar
+                  title={t('codex.sessionUsage.tables.modelName')}
+                  aside={costText}
+                  segments={modelShareSegments}
+                  formatValue={(value) => formatSessionUsageTokensShort(value, lang, 1)}
+                />
+              ) : null}
+            </div>
+          </div>
+        ) : null}
       </section>
 
       <CodexProfileUsageTotal lang={lang} />
@@ -842,7 +939,7 @@ export function CodexSessionUsagePanel({
             ))}
           </div>
           {tab !== 'requests' && (
-            <SingleSelectDropdown value={sort} options={sortOptions}
+            <SingleSelectDropdown variant="compact" value={sort} options={sortOptions}
               ariaLabel={t(`${ANALYSIS}.sort`)} onChange={(value) => setSort(value as UsageSort)} />
           )}
         </div>

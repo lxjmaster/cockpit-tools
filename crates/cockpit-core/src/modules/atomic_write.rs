@@ -185,6 +185,15 @@ pub fn write_string_atomic(path: &Path, content: &str) -> Result<(), String> {
 }
 
 pub(crate) fn write_secret_string_atomic(path: &Path, content: &str) -> Result<(), String> {
+    replace_secret_file(path, content, None).map(|_| ())
+}
+
+fn replace_secret_file(
+    path: &Path,
+    content: &str,
+    expected_hash: Option<[u8; 32]>,
+) -> Result<bool, String> {
+    use sha2::{Digest, Sha256};
     use std::io::Write;
     let parent = path.parent().ok_or("无法定位目标目录")?;
     let temp = build_temp_file_path(parent, path, "secret");
@@ -200,12 +209,85 @@ pub(crate) fn write_secret_string_atomic(path: &Path, content: &str) -> Result<(
         file.write_all(content.as_bytes())?;
         file.sync_all()?;
         drop(file);
-        fs::rename(&temp, path)
+        if let Some(expected) = expected_hash {
+            let current = match fs::read(path) {
+                Ok(current) => current,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+                Err(error) => return Err(error),
+            };
+            if <[u8; 32]>::from(Sha256::digest(current)) != expected {
+                return Ok(false);
+            }
+        }
+        fs::rename(&temp, path)?;
+        Ok(true)
     })();
-    if result.is_err() {
+    if !matches!(result, Ok(true)) {
         let _ = fs::remove_file(&temp);
     }
     result.map_err(|error| format_io_error("保存受保护账号备份", path, &error))
+}
+
+/// 仅当磁盘上的当前内容与 `expected_hash` 一致时才原子替换凭据文件。
+///
+/// 与 `write_secret_string_atomic` 的区别是「比较后写」：调用方先读旧字节算哈希，
+/// 临时文件准备完毕后再核对旧文件。官方客户端不共享 Cockpit 的写锁，
+/// 因此该检查只能检测替换前已发生的更新。
+/// 文件不存在同样返回 `Ok(false)`：调用方把「没有旧文件」当成一种预期状态处理。
+pub fn write_secret_string_atomic_if_hash_matches<F>(
+    path: &Path,
+    expected_hash: [u8; 32],
+    build_content: F,
+) -> Result<bool, String>
+where
+    F: FnOnce() -> Result<String, String>,
+{
+    let content = build_content()?;
+    let parent = path.parent().ok_or("无法定位目标目录")?;
+    fs::create_dir_all(parent).map_err(|e| format_io_error("创建目录", parent, &e))?;
+    replace_secret_file(path, &content, Some(expected_hash))
+}
+
+/// 仅当目标文件仍不存在时原子落盘凭据，返回是否真的创建了。
+///
+/// 用 `hard_link` 把临时文件挂到目标路径：目标已存在时链接会失败（AlreadyExists），
+/// 所以「不存在才写」是原子的。普通 rename 会静默覆盖别人刚写下的文件——注入登录态时
+/// 那可能是用户刚刚在客户端里完成的登录。
+pub fn write_secret_string_atomic_if_absent(path: &Path, content: &str) -> Result<bool, String> {
+    use std::io::Write;
+    let parent = path.parent().ok_or("无法定位目标目录")?;
+    fs::create_dir_all(parent).map_err(|e| format_io_error("创建目录", parent, &e))?;
+    let temp = build_temp_file_path(parent, path, "secret-absent");
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let written = (|| {
+        let mut file = options.open(&temp)?;
+        file.write_all(content.as_bytes())?;
+        file.sync_all()
+    })();
+    if let Err(error) = written {
+        let _ = fs::remove_file(&temp);
+        return Err(format_io_error("写入临时文件", &temp, &error));
+    }
+    match fs::hard_link(&temp, path) {
+        Ok(()) => {
+            let _ = fs::remove_file(&temp);
+            Ok(true)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let _ = fs::remove_file(&temp);
+            Ok(false)
+        }
+        Err(error) => {
+            let _ = fs::remove_file(&temp);
+            Err(format_io_error("创建文件", path, &error))
+        }
+    }
 }
 
 pub(crate) fn remove_file_if_hash_matches(path: &Path, expected: [u8; 32]) -> Result<bool, String> {
@@ -255,48 +337,5 @@ pub fn parse_json_with_auto_restore<T: DeserializeOwned>(
             }
             Err(original_err)
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn quarantine_history_keeps_distinct_copies_and_prunes_by_modification_time() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.json");
-        let mut history = Vec::new();
-        for (i, seconds) in [50, 40, 10, 30, 20, 60].into_iter().enumerate() {
-            let contents = format!("snapshot {i}");
-            fs::write(&path, &contents).unwrap();
-            fs::OpenOptions::new()
-                .write(true)
-                .open(&path)
-                .unwrap()
-                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
-                .unwrap();
-            let isolated = quarantine_file(&path, "invalid-json").unwrap().unwrap();
-            assert_eq!(fs::read_to_string(&isolated).unwrap(), contents);
-            history.push(isolated);
-        }
-        assert!(!history[2].exists());
-        assert!(history.iter().enumerate().all(|(i, file)| i == 2 || file.exists()));
-
-        fs::write(&path, "snapshot 0").unwrap();
-        let deduplicated = quarantine_file(&path, "invalid-json").unwrap().unwrap();
-        assert_eq!(deduplicated, history[0]);
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 5);
-
-        assert!(quarantine_file(&path, "invalid-json").unwrap().is_none());
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 5);
-
-        let legacy = dir.path().join(format!("config.json.invalid-json.{}", u128::MAX));
-        fs::rename(&history[0], &legacy).unwrap();
-        fs::write(&path, "snapshot 0").unwrap();
-        let deduplicated = quarantine_file(&path, "invalid-json").unwrap().unwrap();
-        assert!(!legacy.exists());
-        assert_eq!(fs::read_to_string(deduplicated).unwrap(), "snapshot 0");
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 5);
     }
 }

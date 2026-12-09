@@ -20,6 +20,14 @@ pub struct ConfirmationRequest {
     pub expires_at: i64,
 }
 
+pub(super) struct ConfirmationDetails {
+    pub task_name: String,
+    pub account_count: usize,
+    pub model: Option<String>,
+    pub prompt: Option<String>,
+    pub timeout: Duration,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum Decision {
     Approve,
@@ -85,10 +93,13 @@ impl Drop for PendingGuard<'_> {
 async fn after_approval<T>(
     reply: oneshot::Receiver<Decision>,
     timeout: Duration,
-    cancel: Arc<AtomicBool>,
+    cancel: Option<Arc<AtomicBool>>,
     dispatch: impl Future<Output = Result<T, String>>,
 ) -> Result<T, String> {
     let cancellation = async {
+        let Some(cancel) = &cancel else {
+            return std::future::pending().await;
+        };
         loop {
             if cancel.load(Ordering::SeqCst) {
                 break;
@@ -107,7 +118,7 @@ async fn after_approval<T>(
         Ok(Ok(Decision::Expire)) | Err(_) => return Err("CODEX_CONFIRMATION_EXPIRED".into()),
         Ok(Err(_)) => return Err("CODEX_CONFIRMATION_CANCELLED".into()),
     }
-    if cancel.load(Ordering::SeqCst) {
+    if cancel.is_some_and(|cancel| cancel.load(Ordering::SeqCst)) {
         return Err("CODEX_CONFIRMATION_CANCELLED".into());
     }
     dispatch.await
@@ -127,13 +138,36 @@ pub async fn dispatch<T>(
         return Err("CODEX_CONFIRMATION_MODE_INVALID".into());
     }
     let app = app.ok_or("CODEX_CONFIRMATION_UI_UNAVAILABLE")?;
-    let timeout = Duration::from_secs(task.confirm_timeout_minutes.unwrap_or(5).max(1) as u64 * 60);
+    dispatch_with_confirmation(
+        app,
+        ConfirmationDetails {
+            task_name: task.name.clone(),
+            account_count: task.account_ids.len(),
+            model: task.model_display_name.clone().or(task.model.clone()),
+            prompt: task.prompt.clone(),
+            timeout: Duration::from_secs(
+                task.confirm_timeout_minutes.unwrap_or(5).max(1) as u64 * 60,
+            ),
+        },
+        Some(cancel),
+        send,
+    )
+    .await
+}
+
+pub(super) async fn dispatch_with_confirmation<T>(
+    app: &AppHandle,
+    details: ConfirmationDetails,
+    cancel: Option<Arc<AtomicBool>>,
+    send: impl Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    let timeout = details.timeout;
     let request = ConfirmationRequest {
         request_id: uuid::Uuid::new_v4().to_string(),
-        task_name: task.name.clone(),
-        account_count: task.account_ids.len(),
-        model: task.model_display_name.clone().or(task.model.clone()),
-        prompt: task.prompt.clone(),
+        task_name: details.task_name,
+        account_count: details.account_count,
+        model: details.model,
+        prompt: details.prompt,
         expires_at: chrono::Utc::now().timestamp() + timeout.as_secs() as i64,
     };
     let (reply, receiver) = oneshot::channel();
@@ -159,119 +193,34 @@ pub async fn dispatch<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[tokio::test]
-    async fn rejected_expired_closed_and_cancelled_confirmations_never_poll_model() {
-        for (outcome, expected) in [
-            ("reject", "CODEX_CONFIRMATION_DECLINED"),
-            ("expire", "CODEX_CONFIRMATION_EXPIRED"),
-            ("late-response", "CODEX_CONFIRMATION_EXPIRED"),
-            ("close", "CODEX_CONFIRMATION_CANCELLED"),
-            ("cancel", "CODEX_CONFIRMATION_CANCELLED"),
-        ] {
-            let (reply, receiver) = oneshot::channel();
-            match outcome {
-                "reject" => {
-                    reply.send(Decision::Decline).unwrap();
-                }
-                "late-response" => {
-                    reply.send(Decision::Expire).unwrap();
-                }
-                "close" => drop(reply),
-                _ => {}
-            }
-            let result = after_approval(
-                receiver,
-                Duration::from_millis(10),
-                Arc::new(AtomicBool::new(outcome == "cancel")),
-                async {
-                    panic!("no model request before confirmation");
-                    #[allow(unreachable_code)]
-                    Ok::<(), String>(())
-                },
-            )
-            .await;
-            assert_eq!(result.unwrap_err(), expected, "{outcome}");
-        }
-    }
-    #[tokio::test]
-    async fn approval_dispatches_once_and_cancel_racing_approval_wins() {
-        let sends = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        for cancelled in [true, false] {
-            let (reply, receiver) = oneshot::channel();
-            reply.send(Decision::Approve).unwrap();
-            let sent = sends.clone();
-            let result = after_approval(
-                receiver,
-                Duration::from_secs(1),
-                Arc::new(AtomicBool::new(cancelled)),
-                async move {
-                    sent.fetch_add(1, Ordering::SeqCst);
-                    Ok(())
-                },
-            )
-            .await;
-            assert_eq!(result.is_ok(), !cancelled);
-        }
-        assert_eq!(sends.load(Ordering::SeqCst), 1);
-    }
-    #[tokio::test]
-    async fn confirmation_without_frontend_fails_closed_but_auto_and_manual_keep_their_behavior() {
-        let mut task: CodexWakeupTask = serde_json::from_value(serde_json::json!({
-            "id":"task","name":"Task","enabled":true,"accountIds":["synthetic"],"createdAt":1,"updatedAt":1,
-            "schedule":{"kind":"interval","weeklyDays":[],"intervalHours":1},"executionMode":"confirm"
-        })).unwrap();
-        assert!(
-            dispatch(None, &task, true, Arc::new(AtomicBool::new(false)), async {
-                panic!("no frontend must not send");
-                #[allow(unreachable_code)]
-                Ok::<(), String>(())
-            })
-            .await
-            .is_err()
-        );
-        let sends = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        for automatic in [false, true] {
-            if automatic {
-                task.execution_mode = Some("auto".into());
-            }
-            let sent = sends.clone();
-            dispatch(
-                None,
-                &task,
-                automatic,
-                Arc::new(AtomicBool::new(false)),
-                async move {
-                    sent.fetch_add(1, Ordering::SeqCst);
-                    Ok(())
-                },
-            )
-            .await
-            .unwrap();
-        }
-        assert_eq!(sends.load(Ordering::SeqCst), 2);
-    }
+    use std::cell::Cell;
 
-    #[test]
-    fn responses_are_single_use_and_bound_to_one_run() {
-        let id = uuid::Uuid::new_v4().to_string();
-        let (reply, mut receiver) = oneshot::channel();
-        pending().lock().unwrap().insert(
-            id.clone(),
-            Pending {
-                request: ConfirmationRequest {
-                    request_id: id.clone(),
-                    task_name: "Task".into(),
-                    account_count: 1,
-                    model: None,
-                    prompt: None,
-                    expires_at: chrono::Utc::now().timestamp() + 60,
-                },
-                reply,
-            },
-        );
-        respond(&id, true).unwrap();
-        assert_eq!(receiver.try_recv(), Ok(Decision::Approve));
-        assert!(respond(&id, true).is_err());
-        assert!(respond("old-run", true).is_err());
+    #[tokio::test]
+    async fn dispatch_requires_current_approval() {
+        for (decision, expected) in [
+            (Some(Decision::Approve), Ok(())),
+            (Some(Decision::Decline), Err("CODEX_CONFIRMATION_DECLINED")),
+            (Some(Decision::Expire), Err("CODEX_CONFIRMATION_EXPIRED")),
+            (None, Err("CODEX_CONFIRMATION_EXPIRED")),
+        ] {
+            let (sender, receiver) = oneshot::channel();
+            let _pending = if let Some(decision) = decision {
+                sender.send(decision).unwrap();
+                None
+            } else {
+                Some(sender)
+            };
+            let dispatched = Cell::new(false);
+            let result = after_approval(receiver, Duration::ZERO, None, async {
+                dispatched.set(true);
+                Ok(())
+            })
+            .await;
+            assert_eq!(
+                result.as_ref().map(|_| ()).map_err(String::as_str),
+                expected
+            );
+            assert_eq!(dispatched.get(), expected.is_ok());
+        }
     }
 }

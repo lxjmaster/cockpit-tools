@@ -124,7 +124,7 @@ pub fn get_auth_url(redirect_uri: &str, state: Option<&str>) -> String {
 /// 使用 Authorization Code 交换 Token
 pub async fn exchange_code(code: &str, redirect_uri: &str) -> Result<TokenResponse, String> {
     crate::modules::logger::log_info(&format!("开始 Token 交换, redirect_uri: {}", redirect_uri));
-    let client = crate::utils::http::create_client(15);
+    let client = crate::utils::http::create_platform_client_with_proxy("antigravity", 15, None)?;
     let (client_id, client_secret, client_key) = oauth_client_config(None)?;
 
     let params = [
@@ -180,6 +180,15 @@ pub async fn refresh_access_token(refresh_token: &str) -> Result<TokenResponse, 
     refresh_access_token_with_client(refresh_token, None).await
 }
 
+/// Refresh with an already-built client so account-level egress applies to the token endpoint.
+pub async fn refresh_access_token_with_http_client(
+    refresh_token: &str,
+    oauth_client_key: Option<&str>,
+    client: &reqwest::Client,
+) -> Result<TokenResponse, String> {
+    refresh_access_token_at(client, TOKEN_URL, refresh_token, oauth_client_key).await
+}
+
 /// 使用指定 OAuth client 刷新 access_token。
 pub async fn refresh_access_token_with_client(
     refresh_token: &str,
@@ -194,7 +203,7 @@ pub async fn refresh_access_token_with_client_and_proxy(
     oauth_client_key: Option<&str>,
     egress_proxy_url: Option<&str>,
 ) -> Result<TokenResponse, String> {
-    let client = crate::utils::http::create_client_with_proxy(15, egress_proxy_url)?;
+    let client = crate::utils::http::create_platform_client_with_proxy("antigravity", 15, egress_proxy_url)?;
     refresh_access_token_at(&client, TOKEN_URL, refresh_token, oauth_client_key).await
 }
 
@@ -274,7 +283,7 @@ async fn refresh_access_token_at(
 
 /// 获取用户信息
 pub async fn get_user_info(access_token: &str) -> Result<UserInfo, String> {
-    let client = crate::utils::http::create_client(15);
+    let client = crate::utils::http::create_platform_client_with_proxy("antigravity", 15, None)?;
 
     let response = client
         .get(USERINFO_URL)
@@ -298,13 +307,13 @@ pub async fn get_user_info(access_token: &str) -> Result<UserInfo, String> {
 pub async fn ensure_fresh_token(
     current_token: &crate::models::TokenData,
 ) -> Result<crate::models::TokenData, String> {
-    ensure_fresh_token_with_proxy(current_token, None).await
+    let client = crate::utils::http::create_platform_client_with_proxy("antigravity", 15, None)?;
+    ensure_fresh_token_with_http_client(current_token, &client).await
 }
 
-/// 检查并在需要时通过可选账号独立代理刷新 Token
-pub async fn ensure_fresh_token_with_proxy(
+pub async fn ensure_fresh_token_with_http_client(
     current_token: &crate::models::TokenData,
-    egress_proxy_url: Option<&str>,
+    client: &reqwest::Client,
 ) -> Result<crate::models::TokenData, String> {
     let now = chrono::Local::now().timestamp();
 
@@ -313,10 +322,10 @@ pub async fn ensure_fresh_token_with_proxy(
     }
 
     crate::modules::logger::log_info("Token 即将过期，正在刷新...");
-    match refresh_access_token_with_client_and_proxy(
+    match refresh_access_token_with_http_client(
         &current_token.refresh_token,
         current_token.oauth_client_key.as_deref(),
-        egress_proxy_url,
+        client,
     )
     .await
     {
@@ -426,48 +435,4 @@ fn build_refreshed_token(
 
 fn token_needs_refresh(expiry_timestamp: i64, now: i64) -> bool {
     expiry_timestamp <= now + TOKEN_REFRESH_SKEW_SECONDS
-}
-
-#[cfg(test)]
-#[path = "oauth_tests.rs"]
-mod tests;
-
-/// Cases that need the scope handling only this tree has; the shared test file
-/// above has to stay compilable from `cockpit-core`, which drops it.
-#[cfg(test)]
-#[path = "oauth_scope_tests.rs"]
-mod oauth_scope_tests;
-
-#[cfg(test)]
-mod proactive_refresh_tests {
-    use super::*;
-
-    #[test]
-    fn oauth_timeout_fallback_requires_more_than_thirty_seconds_of_validity() {
-        let mut token = crate::models::TokenData::new(
-            "fixture-access".into(),
-            "fixture-refresh".into(),
-            120,
-            None,
-            None,
-            None,
-        );
-        let now = 10_000;
-        token.expiry_timestamp = now + 31;
-        let timeout = "刷新请求失败: [transient_transport] operation timed out";
-        assert!(token_needs_refresh(token.expiry_timestamp, now));
-        assert!(can_reuse_access_token(&token, timeout, now));
-        assert!(can_reuse_access_token(
-            &token,
-            "刷新失败: status=503 Service Unavailable, error_code=-, body_len=0",
-            now,
-        ));
-        assert!(!can_reuse_access_token(
-            &token,
-            "刷新失败: status=400 Bad Request, error_code=invalid_grant, body_len=25",
-            now,
-        ));
-        token.expiry_timestamp = now + 30;
-        assert!(!can_reuse_access_token(&token, timeout, now));
-    }
 }

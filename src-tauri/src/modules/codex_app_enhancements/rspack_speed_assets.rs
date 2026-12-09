@@ -16,6 +16,7 @@ pub(super) struct Assets {
     pub(super) hosts: Vec<String>,
     pub(super) menus: Vec<String>,
     pub(super) model_queries: Vec<String>,
+    pub(super) predictions: Vec<String>,
 }
 
 struct CachedArchive {
@@ -59,6 +60,9 @@ fn archive_for_path(path: &Path) -> Option<PathBuf> {
     // keep a resources directory next to the Electron executable.
     path.ancestors().take(3).find_map(|directory| {
         [
+            directory.join("Contents/Resources/webview.asar"),
+            directory.join("Resources/webview.asar"),
+            directory.join("resources/webview.asar"),
             directory.join("Contents/Resources/app.asar"),
             directory.join("Resources/app.asar"),
             directory.join("resources/app.asar"),
@@ -134,6 +138,12 @@ pub(super) fn scan(path: &Path) -> Option<Assets> {
         };
         // Cheap candidate discovery only. The renderer verifies the full
         // contracts against its live manifest before any module is replaced.
+        if source.contains("4290031608") && source.contains(".cumberbatch")
+            || source.contains("generationTrigger:\"catch_up\"")
+                && source.contains(".appServices.cumberbatch")
+        {
+            assets.predictions.push(name.clone());
+        }
         if source.contains("async writeServiceTier") {
             assets.hosts.push(name.clone());
         }
@@ -170,61 +180,58 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn discovers_candidates_with_arbitrary_chunk_names_and_ignores_non_chunks() {
-        let parts = [
+    fn finds_prediction_candidates_in_split_webview_archive() {
+        let directory = tempfile::tempdir().unwrap();
+        let resources = directory.path().join("resources");
+        fs::create_dir(&resources).unwrap();
+        let executable = directory.path().join("Codex.exe");
+        fs::write(&executable, []).unwrap();
+        fs::write(resources.join("app.asar"), []).unwrap();
+
+        let html = r#"<script type="module" src="/assets/123.abc.js"></script>"#;
+        let files = [
             (
-                "index.html",
-                r#"<script src="/assets/123.deadbeef.js"></script>"#,
-            ),
-            ("400000.abcd.js", "async writeServiceTier(x){}"),
-            (
-                "400001.ef12.js",
-                "personalAccessToken;serviceTierAccess: true",
+                "100.a.js",
+                r#"get(gate,"4290031608")&&appServices.cumberbatch"#,
             ),
             (
-                "400002.4321.js",
-                "includeUltraReasoningEffort:true,teamCatalog:null",
+                "200.b.js",
+                r#"let c=host.appServices.cumberbatch;return {generationTrigger:"catch_up"}"#,
             ),
-            ("label.abcd.js", "async writeServiceTier(x){}"),
-            ("400003.9876.js", "unrelated"),
+            ("300.c.js", r#"get(gate,"4290031608")"#),
         ];
-        let mut payload = Vec::new();
+        let mut body = html.as_bytes().to_vec();
         let mut entries = serde_json::Map::new();
-        for (name, content) in parts {
+        for (name, source) in files {
             entries.insert(
-                name.to_owned(),
-                json!({
-                    "offset": payload.len().to_string(),
-                    "size": content.len()
-                }),
+                name.into(),
+                json!({"offset":body.len().to_string(),"size":source.len()}),
             );
-            payload.extend_from_slice(content.as_bytes());
+            body.extend(source.as_bytes());
         }
-        let html = entries.remove("index.html").unwrap();
-        let header = json!({
-            "files": {"webview": {"files": {
-                "index.html": html,
-                "assets": {"files": {"async": {"files": entries}}}
-            }}}
-        })
+        let header = json!({"files":{"webview":{"files":{
+            "index.html":{"offset":"0","size":html.len()},
+            "assets":{"files":{"async":{"files":entries}}}
+        }}}})
         .to_string();
         let padded = (header.len() + 3) & !3;
         let mut archive = Vec::new();
         for word in [4, padded as u32 + 8, padded as u32 + 4, header.len() as u32] {
-            archive.extend_from_slice(&word.to_le_bytes());
+            archive.extend(word.to_le_bytes());
         }
-        archive.extend_from_slice(header.as_bytes());
+        archive.extend(header.as_bytes());
         archive.resize(16 + padded, 0);
-        archive.extend_from_slice(&payload);
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("app.asar");
-        fs::write(&path, &archive).unwrap();
-        let result = scan(&path).unwrap();
-        assert_eq!(result.entry_scripts, ["123.deadbeef.js"]);
-        assert_eq!(result.hosts, ["400000.abcd.js"]);
-        assert_eq!(result.menus, ["400001.ef12.js"]);
-        assert_eq!(result.model_queries, ["400002.4321.js"]);
-        fs::write(&path, &archive[..archive.len() - 1]).unwrap();
-        assert!(scan(&path).is_none());
+        archive.extend(body);
+        let path = resources.join("webview.asar");
+        fs::write(&path, archive).unwrap();
+
+        let selected = archive_for_path(&executable).unwrap();
+        assert_eq!(
+            selected.file_name().and_then(|name| name.to_str()),
+            Some("webview.asar")
+        );
+        let assets = scan(&selected).unwrap();
+        assert_eq!(assets.entry_scripts, ["123.abc.js"]);
+        assert_eq!(assets.predictions, ["100.a.js", "200.b.js"]);
     }
 }

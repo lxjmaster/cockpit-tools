@@ -1,3 +1,4 @@
+import { containsWithScrollbar } from '../utils/scrollbarContainment';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useDropdownPanelPlacement } from '../hooks/useDropdownPanelPlacement';
 import { useEscCloseTopmost } from '../hooks/useEscClose';
@@ -30,9 +31,10 @@ export function SingleSelectFilterDropdown({
 }: SingleSelectFilterDropdownProps) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
   useEscCloseTopmost(open, () => {
     setOpen(false);
-    rootRef.current?.querySelector<HTMLButtonElement>('button')?.focus();
+    triggerRef.current?.focus();
   }, rootRef);
   const { panelPlacement, panelRef, scrollContainerStyle } = useDropdownPanelPlacement(
     rootRef,
@@ -50,7 +52,7 @@ export function SingleSelectFilterDropdown({
     const onPointerDown = (event: MouseEvent) => {
       const target = event.target as Node | null;
       if (!target) return;
-      if (rootRef.current?.contains(target)) return;
+      if (containsWithScrollbar(rootRef.current, target)) return;
       setOpen(false);
     };
     // 延迟绑定，避免与打开触发器的同一次点击立刻关闭
@@ -71,6 +73,7 @@ export function SingleSelectFilterDropdown({
   return (
     <div className="tag-filter single-filter account-filter-surface" ref={rootRef}>
       <button
+        ref={triggerRef}
         type="button"
         className={`tag-filter-btn single-filter-btn ${open ? 'active' : ''}`}
         onClick={() => {
@@ -102,6 +105,9 @@ export function SingleSelectFilterDropdown({
                   className={`tag-filter-option single-filter-option ${active ? 'selected' : ''}`}
                   onClick={() => {
                     onChange(option.value);
+                    if (panelRef.current?.contains(document.activeElement)) {
+                      triggerRef.current?.focus();
+                    }
                     setOpen(false);
                   }}
                 >

@@ -61,10 +61,18 @@ export function AntigravityQuotaSection({
         key={key}
         className={`ag-quota-cell ${quotaClass}${fullWidth ? ' ag-quota-cell--full' : ''}`}
       >
-        <div className="ag-quota-cell-head">
-          <span className="ag-quota-cell-label" title={label}>
-            {label}
-          </span>
+        <span className="ag-quota-cell-label" title={label}>
+          {label}
+        </span>
+        <div className="ag-quota-cell-meter">
+          <div className="ag-quota-bar-track" aria-hidden="true">
+            {percentage != null && (
+              <div
+                className={`ag-quota-bar-fill ${quotaClass}`}
+                style={{ width: `${Math.max(0, Math.min(100, percentage))}%` }}
+              />
+            )}
+          </div>
           <span
             className={`ag-quota-cell-pct ${quotaClass}`}
             title={blockedReason || (percentage == null ? t('overview.noQuotaData') : undefined)}
@@ -72,27 +80,28 @@ export function AntigravityQuotaSection({
             {percentage == null ? '—' : `${percentage}%`}
           </span>
         </div>
-        <div className="ag-quota-bar-track" aria-hidden="true">
-          {percentage != null && (
-            <div
-              className={`ag-quota-bar-fill ${quotaClass}`}
-              style={{ width: `${Math.max(0, Math.min(100, percentage))}%` }}
-            />
+        <div className="ag-quota-cell-footer">
+          {shortReset && (
+            <span className="ag-quota-cell-reset" title={fullReset}>
+              {shortReset}
+            </span>
           )}
         </div>
-        {shortReset ? (
-          <div className="ag-quota-cell-reset" title={fullReset}>
-            {shortReset}
-          </div>
-        ) : null}
       </div>
     );
   };
 
-  const hasBuckets = items.some((item) => BUCKET_KEYS.has(item.key));
-  const hasAny5h = items.some((item) => item.key.endsWith(':5h'));
-  const targetWindows = hasAny5h ? PAID_BUCKET_WINDOWS : FREE_BUCKET_WINDOWS;
+  const bucketWindows = items.some((item) => item.key.endsWith(':5h'))
+    ? PAID_BUCKET_WINDOWS
+    : FREE_BUCKET_WINDOWS;
+  const presentFamilies = new Set(
+    items.map((item) => item.key.split(':')[0]).filter(Boolean),
+  );
+  const targetWindows = bucketWindows.filter((window) =>
+    presentFamilies.has(window.key.split(':')[0]),
+  );
   const extraItems = items.filter((item) => !BUCKET_KEYS.has(item.key));
+  const totalCells = targetWindows.length + extraItems.length;
 
   return (
     <>
@@ -111,20 +120,20 @@ export function AntigravityQuotaSection({
       )}
       {items.length > 0 && (
         <div className={`ag-quota-grid${isList ? ' ag-quota-grid--list' : ''}`}>
-          {hasBuckets &&
-            targetWindows.map((window) =>
-              renderCell(
-                window.key,
-                window.label,
-                items.find((item) => item.key === window.key),
-              ),
-            )}
+          {targetWindows.map((window, idx) =>
+            renderCell(
+              window.key,
+              window.label,
+              items.find((item) => item.key === window.key),
+              extraItems.length === 0 && totalCells % 2 === 1 && idx === targetWindows.length - 1,
+            ),
+          )}
           {extraItems.map((item, idx) =>
             renderCell(
               item.key,
               item.label,
               item,
-              extraItems.length % 2 === 1 && idx === extraItems.length - 1,
+              totalCells % 2 === 1 && idx === extraItems.length - 1,
             ),
           )}
         </div>

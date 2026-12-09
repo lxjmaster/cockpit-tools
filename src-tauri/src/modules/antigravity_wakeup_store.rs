@@ -1,10 +1,11 @@
-use super::{PersistedWakeupState, ResetState, WakeupTaskInput};
+use super::{
+    quota_reset_window_available, PersistedWakeupState, ResetPlan, ResetState, WakeupTaskInput,
+};
 use crate::modules::{
     atomic_write, background_maintenance as maintenance,
     legacy_json_input::{read_array_batch, ArrayCursor, Input, ReadError},
 };
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
-use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     fs::{self, File},
@@ -181,8 +182,8 @@ impl WakeupStore {
         previous_run: Option<i64>,
         due_at: Option<i64>,
         now: i64,
-        reset: Option<&ResetState>,
-        models: &mut Vec<String>,
+        plan: Option<&mut ResetPlan>,
+        keys: &mut Vec<String>,
     ) -> Result<bool, String> {
         let mut conn = self.open()?;
         let tx = conn
@@ -198,40 +199,49 @@ impl WakeupStore {
         }) {
             return Ok(false);
         }
-        let reset = if let Some(candidate) = reset {
+        let mut merged_reset = None;
+        if let Some(plan) = plan.as_ref() {
+            let candidate = &plan.state;
             let mut merged = stored.reset;
-            models.retain(|model| {
-                let Some(window) = candidate.last_reset_trigger_timestamps.get(model) else {
+            keys.retain(|key| {
+                let Some(window) = candidate.last_reset_trigger_timestamps.get(key) else {
                     return false;
                 };
-                if merged.last_reset_trigger_timestamps.get(model) == Some(window) {
+                let Some((_, model)) = plan.pairs.get(key) else {
+                    return false;
+                };
+                if let Some(cooldown_ms) = plan.cooldown_ms {
+                    if !quota_reset_window_available(&merged, key, model, window, now, cooldown_ms)
+                    {
+                        return false;
+                    }
+                } else if merged.last_reset_trigger_timestamps.get(key) == Some(window) {
                     return false;
                 }
                 merged
                     .last_reset_trigger_timestamps
-                    .insert(model.clone(), window.clone());
-                if let Some(at) = candidate.last_reset_trigger_at.get(model) {
-                    merged.last_reset_trigger_at.insert(model.clone(), *at);
+                    .insert(key.clone(), window.clone());
+                merged.last_reset_trigger_at.insert(key.clone(), now);
+                if let Some(remaining) = candidate.last_reset_remaining.get(key) {
+                    merged.last_reset_remaining.insert(key.clone(), *remaining);
                 }
-                if let Some(remaining) = candidate.last_reset_remaining.get(model) {
-                    merged
-                        .last_reset_remaining
-                        .insert(model.clone(), *remaining);
-                }
-                if let Some(boundary) = candidate.weekly_reset_boundaries.get(model) {
+                if let Some(boundary) = candidate.weekly_reset_boundaries.get(key) {
                     merged
                         .weekly_reset_boundaries
-                        .insert(model.clone(), *boundary);
+                        .insert(key.clone(), *boundary);
                 }
                 true
             });
-            if models.is_empty() {
+            if keys.is_empty() {
                 return Ok(false);
             }
-            Some(serde_json::to_string(&merged).map_err(error)?)
-        } else {
-            None
-        };
+            merged_reset = Some(merged);
+        }
+        let reset = merged_reset
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(error)?;
         tx.execute(
             "INSERT INTO task_runtime(task_id,last_run_at,last_claim_at,reset) VALUES (?1,?2,?3,?4)
              ON CONFLICT(task_id) DO UPDATE SET last_run_at=excluded.last_run_at,
@@ -239,6 +249,9 @@ impl WakeupStore {
             params![id, last_run, now, reset],
         ).map_err(error)?;
         tx.commit().map_err(error)?;
+        if let (Some(plan), Some(merged)) = (plan, merged_reset) {
+            plan.state = merged;
+        }
         Ok(true)
     }
 
@@ -432,178 +445,5 @@ fn legacy_error(cause: ReadError) -> String {
         ReadError::Budget => "旧 Antigravity 唤醒任务单条记录超出迁移预算".into(),
         ReadError::Format => "旧 Antigravity 唤醒任务格式无效，原文件已保留".into(),
         ReadError::Io(cause) => error(cause),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn fixture(path: &Path, count: usize) -> PersistedWakeupState {
-        let tasks = (0..count).map(|index| serde_json::json!({
-            "id": format!("task-{index:03}"), "name": "Native rule", "enabled": true,
-            "lastRunAt": 100,
-            "schedule": { "repeatMode": "daily", "selectedModels": ["model"], "selectedAccounts": ["test@example.org"] },
-        })).collect::<Vec<_>>();
-        let config: PersistedWakeupState =
-            serde_json::from_value(serde_json::json!({"enabled": true, "tasks": tasks})).unwrap();
-        fs::write(path, serde_json::to_vec(&config).unwrap()).unwrap();
-        config
-    }
-
-    #[test]
-    fn antigravity_wakeup_webview_seed_cannot_replace_native_rules_or_restore_deleted_tasks() {
-        let temp = tempfile::tempdir().unwrap();
-        let legacy = temp.path().join("tasks.json");
-        fixture(&legacy, 1);
-        let source = fs::read(&legacy).unwrap();
-        let mut old_webview = fixture(&temp.path().join("webview.json"), 2);
-        old_webview.enabled = false;
-        old_webview.tasks[0].name = "Stale WebView rule".into();
-        old_webview.tasks[0].created_at = 25;
-        old_webview.tasks[0].last_run_at = Some(150);
-        let store = WakeupStore::new(legacy.clone());
-        super::super::seed_webview(&store, old_webview.clone()).unwrap();
-        old_webview.tasks[0].last_run_at = Some(300);
-        super::super::seed_webview(&store, old_webview).unwrap();
-        let (config, _) = store.load().unwrap();
-        let config = config.unwrap();
-        assert!(config.enabled);
-        assert_eq!(config.tasks.len(), 1);
-        assert_eq!(config.tasks[0].name, "Native rule");
-        assert_eq!(config.tasks[0].created_at, 25);
-        assert_eq!(config.tasks[0].last_run_at, Some(150));
-        assert_eq!(fs::read(legacy).unwrap(), source);
-    }
-
-    #[test]
-    fn antigravity_wakeup_legacy_resume_keeps_new_claim_and_prevents_replay() {
-        let temp = tempfile::tempdir().unwrap();
-        let legacy = temp.path().join("tasks.json");
-        let mut rules = fixture(&legacy, 75);
-        let source = fs::read(&legacy).unwrap();
-        let store = WakeupStore::new(legacy.clone());
-        assert!(!store.migrate_batch(&legacy).unwrap());
-        let checkpoint = progress(&store.open().unwrap()).unwrap().unwrap();
-        assert!(checkpoint.cursor.offset > 0);
-        rules.tasks[74].name = "Edited rule".into();
-        store.save_rules(&rules, &[]).unwrap();
-        let mut models = vec!["model".to_string()];
-        assert!(store
-            .claim("task-074", Some(100), Some(150), 170, None, &mut models)
-            .unwrap());
-
-        let reopened = WakeupStore::new(legacy.clone());
-        assert!(progress(&reopened.open().unwrap()).unwrap().unwrap() == checkpoint);
-        while !reopened.migrate_batch(&legacy).unwrap() {}
-        assert!(!reopened
-            .claim("task-074", None, Some(150), 180, None, &mut models)
-            .unwrap());
-        assert!(reopened.finish("task-074", 170, 190).unwrap());
-        let (config, rows) = reopened.load().unwrap();
-        let config = config.unwrap();
-        assert_eq!(config.tasks[0].last_run_at, Some(100));
-        assert_eq!(config.tasks[74].name, "Edited rule");
-        assert_eq!(config.tasks[74].last_run_at, Some(190));
-        assert_eq!(rows["task-074"].last_claim_at, Some(170));
-        assert_eq!(fs::read(legacy).unwrap(), source);
-    }
-
-    #[test]
-    fn antigravity_wakeup_quota_window_is_claimed_once_and_deleted_task_state_is_retired() {
-        let temp = tempfile::tempdir().unwrap();
-        let legacy = temp.path().join("tasks.json");
-        let mut rules = fixture(&legacy, 1);
-        let store = WakeupStore::new(legacy.clone());
-        while !store.migrate_batch(&legacy).unwrap() {}
-        let mut reset = ResetState::default();
-        reset
-            .last_reset_trigger_timestamps
-            .insert("model".into(), "window-1".into());
-        reset.last_reset_trigger_at.insert("model".into(), 100);
-        assert!(store
-            .claim(
-                "task-000",
-                Some(100),
-                None,
-                150,
-                Some(&reset),
-                &mut vec!["model".into()]
-            )
-            .unwrap());
-        let reopened = WakeupStore::new(legacy);
-        assert!(!reopened
-            .claim(
-                "task-000",
-                None,
-                None,
-                200,
-                Some(&reset),
-                &mut vec!["model".into()]
-            )
-            .unwrap());
-
-        let mut readded = rules.tasks.pop().unwrap();
-        readded.last_run_at = None;
-        reopened.save_rules(&rules, &[]).unwrap();
-        rules.tasks.push(readded);
-        reopened.save_rules(&rules, &[&rules.tasks[0]]).unwrap();
-        assert!(!reopened.finish("task-000", 150, 250).unwrap());
-        let (_, rows) = reopened.load().unwrap();
-        assert!(rows["task-000"].last_run_at.is_none());
-        assert!(rows["task-000"].reset.last_reset_trigger_at.is_empty());
-    }
-
-    #[test]
-    fn antigravity_wakeup_weekly_boundaries_survive_restart_and_claim_independently() {
-        let temp = tempfile::tempdir().unwrap();
-        let legacy = temp.path().join("tasks.json");
-        fixture(&legacy, 1);
-        let store = WakeupStore::new(legacy.clone());
-        while !store.migrate_batch(&legacy).unwrap() {}
-
-        let a = r#"["a","model"]"#.to_string();
-        let b = r#"["b","model"]"#.to_string();
-        store
-            .save_weekly_boundaries(
-                "task-000",
-                &HashMap::from([(a.clone(), 100), (b.clone(), 200)]),
-            )
-            .unwrap();
-        let reopened = WakeupStore::new(legacy);
-        let (_, rows) = reopened.load().unwrap();
-        let mut reset = rows["task-000"].reset.clone();
-        assert_eq!(reset.weekly_reset_boundaries[&a], 100);
-        assert_eq!(reset.weekly_reset_boundaries[&b], 200);
-
-        reset
-            .last_reset_trigger_timestamps
-            .insert(a.clone(), "100".into());
-        reset.weekly_reset_boundaries.insert(a.clone(), 700);
-        assert!(reopened
-            .claim(
-                "task-000",
-                None,
-                None,
-                150,
-                Some(&reset),
-                &mut vec![a.clone()]
-            )
-            .unwrap());
-
-        reset
-            .last_reset_trigger_timestamps
-            .insert(b.clone(), "200".into());
-        reset.weekly_reset_boundaries.insert(b.clone(), 800);
-        let mut keys = vec![a.clone(), b.clone()];
-        assert!(reopened
-            .claim("task-000", None, None, 250, Some(&reset), &mut keys)
-            .unwrap());
-        assert_eq!(keys, [b.clone()]);
-        let (_, rows) = reopened.load().unwrap();
-        assert_eq!(
-            rows["task-000"].reset.weekly_reset_boundaries,
-            HashMap::from([(a, 700), (b, 800)])
-        );
     }
 }

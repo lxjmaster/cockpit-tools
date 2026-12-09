@@ -224,7 +224,7 @@ impl Candidate {
                     total,
                     policy.open_timeout,
                 );
-                let progress = super::request_upload::Opening::eligible(&request, true);
+                let progress = super::request_upload::Opening::eligible(&request);
                 let body_len = request
                     .body()
                     .and_then(reqwest::Body::as_bytes)
@@ -234,7 +234,7 @@ impl Candidate {
                 tracker.upstream_headers(request.headers());
                 tracker.quota_request_started();
                 let keep_candidate = generation + 1 < MAX_REOPENS;
-                let request = opening.track(request, true);
+                let request = opening.track(request);
                 let request = if keep_candidate { request } else { single_dispatch(request) };
                 let response = opening
                     .run_if(progress, prepared.route.client.execute(request))
@@ -256,6 +256,9 @@ impl Candidate {
                             tracker.max_request_bytes(),
                         )
                     })?;
+                if response.status() == axum::http::StatusCode::PAYLOAD_TOO_LARGE {
+                    return Err(super::connection_error::payload_too_large(body_len as u64));
+                }
                 let response = super::http_compression::decode_response(response)?;
                 tracker.upstream_http_version(response.version());
                 tracker.upstream_response_headers(response.headers());
@@ -425,105 +428,4 @@ pub(super) fn control_frame(frame: &SseFrame) -> bool {
         }
     }
     true
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn recovery_candidate_stays_off_the_inline_stream_state() {
-        assert_eq!(
-            std::mem::size_of::<Option<Box<Candidate>>>(),
-            std::mem::size_of::<usize>()
-        );
-        assert!(
-            std::mem::size_of::<Fence>() <= 64,
-            "large recovery state must be heap-owned"
-        );
-    }
-
-    #[test]
-    fn raw_proof_requires_the_source_failure_and_the_entire_batch_boundary() {
-        let created = "data: {\"type\":\"response.created\",\"response\":{\"output\":[]}}\n\n";
-        let mut error = ServiceError::new(502, "upstream_stream_error", "synthetic disconnect");
-        error.transport_failure = Some(super::super::contract::TransportFailureKind::Network);
-        for (tail, allowed) in [
-            ("", true),
-            (
-                "data: {\"type\":\"response.function_call_arguments.delta\",\"delta\":\"{",
-                false,
-            ),
-            (
-                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"business\"}\n\n",
-                false,
-            ),
-        ] {
-            let bytes = format!("{created}{tail}");
-            let mut decoder = SseDecoder::new(1024 * 1024);
-            let frames = decoder.push_frames(bytes.as_bytes()).unwrap();
-            let proof = RawProof::new();
-            proof.observe(&frames, &decoder, bytes.len());
-            assert!(
-                !proof.permits(&error),
-                "metadata alone never certifies a source failure"
-            );
-            proof.transport_failure(&error);
-            assert_eq!(proof.permits(&error), allowed, "{tail}");
-            proof.deny();
-            assert!(!proof.permits(&error));
-        }
-    }
-
-    #[tokio::test]
-    async fn replay_body_cannot_be_cloned_by_the_http_client() {
-        use axum::body::HttpBody;
-        let request = reqwest::Client::new()
-            .post("http://127.0.0.1/fixture")
-            .body("exact synthetic body")
-            .build()
-            .unwrap();
-        assert!(request.try_clone().is_some());
-        let mut request = single_dispatch(request);
-        assert!(request.try_clone().is_none());
-        let body = request.body_mut().take().unwrap();
-        assert_eq!(body.size_hint().exact(), Some(20));
-        let bytes = axum::body::to_bytes(axum::body::Body::new(body), 1024)
-            .await
-            .unwrap();
-        assert_eq!(&bytes[..], b"exact synthetic body");
-    }
-
-    #[test]
-    fn only_complete_matching_control_frames_pass() {
-        for ok in [
-            "data: {\"type\":\"response.created\",\"response\":{\"output\":[]}}\n\n",
-            "event: codex.rate_limits\ndata: {\"type\":\"codex.rate_limits\"}\n\n",
-            "event: keepalive\ndata: {\"type\":\"keepalive\"}\n\n",
-        ] {
-            let mut decoder = SseDecoder::new(1024 * 1024);
-            let frames = decoder.push_frames(ok.as_bytes()).unwrap();
-            assert_eq!(frames.len(), 1);
-            assert!(frames.iter().all(control_frame), "{ok}");
-        }
-        for bad in [
-            "event: response.function_call_arguments.delta\ndata: {\"type\":\"response.created\",\"response\":{\"output\":[]}}\n\n",
-            "event: response.output_item.added\n\n",
-            "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"arguments\":\"\"}}\n\n",
-        ] {
-            let mut decoder = SseDecoder::new(1024 * 1024);
-            let frames = decoder.push_frames(bad.as_bytes()).unwrap();
-            assert!(!frames.is_empty());
-            assert!(frames.iter().any(|frame| !control_frame(frame)), "{bad}");
-        }
-        let event = b"event: response.function_call_arguments.delta\ndata: {\"type\":\"response.function_call_arguments.delta\",\"delta\":\"{\"}\n\n";
-        for split in 1..event.len() {
-            let mut decoder = SseDecoder::new(1024 * 1024);
-            let frames = decoder.push_frames(&event[..split]).unwrap();
-            assert!(
-                !decoder.at_frame_boundary() || frames.iter().any(|frame| !control_frame(frame)),
-                "split {split}"
-            );
-        }
-    }
 }

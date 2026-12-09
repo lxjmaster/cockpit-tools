@@ -211,7 +211,7 @@ fn load_local_oauth_snapshot_from_auth_file(
     Some(snapshot)
 }
 
-#[cfg(all(target_os = "macos", not(test)))]
+#[cfg(target_os = "macos")]
 fn is_codex_keychain_item_not_found(status: std::process::ExitStatus, stderr: &str) -> bool {
     let lower = stderr.to_ascii_lowercase();
     status.code() == Some(44)
@@ -265,13 +265,6 @@ fn read_codex_keychain_auth_file_from_dir(
     let auth_file: CodexAuthFile = serde_json::from_str(&secret)
         .map_err(|e| format!("解析 Codex keychain JSON 失败: {}", e))?;
     Ok(Some(auth_file))
-}
-
-#[cfg(all(target_os = "macos", test))]
-fn read_codex_keychain_auth_file_from_dir(
-    _base_dir: &Path,
-) -> Result<Option<CodexAuthFile>, String> {
-    Ok(None)
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -1153,4 +1146,11 @@ fn sync_api_key_account_from_local_state(
     account.api_provider_name = current_provider.provider_name.clone();
     *account = save_account_preserving_egress_proxy(account)?;
     Ok(())
+}
+
+#[cfg(all(target_os = "macos", test))]
+fn read_codex_keychain_auth_file_from_dir(
+    _base_dir: &Path,
+) -> Result<Option<CodexAuthFile>, String> {
+    Ok(None)
 }

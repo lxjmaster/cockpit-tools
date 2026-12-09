@@ -1,3 +1,8 @@
+import { ExternalAuthorizationAction } from '../authorization/ExternalAuthorizationAction';
+import { AccountOverviewToolbar } from '../AccountOverviewToolbar';
+import { ProviderAccountProxyButton } from '../codex/ProviderAccountProxyButton';
+import { isProviderProxyPlatform } from '../../utils/proxyManagementNavigation';
+import { ResponsiveDisclosure } from '../ResponsiveDisclosure';
 import { LaunchPathSettingsButton } from '../LaunchPathSettingsButton';
 import { useAccountsOverviewFilterState } from '../../hooks/useAccountsOverviewFilterState';
 import {
@@ -6,6 +11,8 @@ import {
   Fragment,
   useState,
   useEffect,
+  useId,
+  useRef,
   type ComponentType,
   type ReactNode,
 } from "react";
@@ -34,6 +41,7 @@ import {
   CircleAlert,
   ChevronDown,
   ChevronLeft,
+  ArrowRight,
   ArrowRightLeft,
   CalendarCheck,
   ShieldCheck,
@@ -46,9 +54,10 @@ import { QuickSettingsPopover } from "../QuickSettingsPopover";
 import { PaginationControls } from "../PaginationControls";
 import { AccountSelectionToolbar } from "../AccountSelectionToolbar";
 import { usePlatformAccountGroups } from "../../hooks/usePlatformAccountGroups";
-import { useEscClose } from "../../hooks/useEscClose";
+import { useEscClose, useEscCloseTopmost } from "../../hooks/useEscClose";
 import { useEnterConfirm } from "../../hooks/useEnterConfirm";
 import { useCodebuddySuitePage } from "../../hooks/useCodebuddySuitePage";
+import { useModalFocusTrap } from "../../hooks/useModalFocusTrap";
 import type { UseProviderAccountsPageReturn } from "../../hooks/useProviderAccountsPage";
 import {
   buildPaginatedGroups,
@@ -75,6 +84,8 @@ import {
   readAccountsOverviewFilterStringArray,
 } from "../../utils/accountsOverviewFilterPersistence";
 import { getAccountQuotaUpdatedAtMs } from "../../utils/codebuddy-suite/parser";
+import wxideIcon from "../../assets/icons/wxide.png";
+import "./CodebuddySuiteAccountsSharedView.css";
 
 const FILTER_TYPES_FIELD = "filter_types";
 
@@ -90,6 +101,7 @@ export interface CodebuddySuiteAccountsPlatformConfig<
   pageClassName: string;
   accountPlatformKey?: string;
   quickSettingsType?: "codebuddy_cn" | "workbuddy" | "workbuddy_ai" | "zcode" | "t3code" | "grok" | "minimaxcode";
+  canUseAccountProxy?: (account: TAccount) => boolean;
   /** 签到按钮 tooltip 的 i18n key，默认沿用 workbuddy */
   checkinModalTitleKey?: string;
   checkinModalTitleDefault?: string;
@@ -126,6 +138,7 @@ export interface CodebuddySuiteAccountsPlatformConfig<
   oauthUrlInputPlaceholderDefault: string;
   oauthWaitingKey: string;
   oauthWaitingDefault: string;
+  showDevtoolsOauth?: boolean;
   oauthOpenButtonKey?: string;
   oauthOpenButtonDefault?: string;
   showOauthIncognitoOpenButton?: boolean;
@@ -155,16 +168,13 @@ export interface CodebuddySuiteAccountsPlatformConfig<
   importLocalDescDefault: string;
   importLocalClientKey: string;
   importLocalClientDefault: string;
-  syncButtonTitle?: (t: UseProviderAccountsPageReturn["t"]) => string;
-  syncSuccessMessage?: (
-    t: UseProviderAccountsPageReturn["t"],
-    count: number,
-  ) => string;
-  syncFailedMessage?: (
-    t: UseProviderAccountsPageReturn["t"],
-    error: string,
-  ) => string;
-  runSync?: () => Promise<number>;
+  accountSync?: {
+    source: string;
+    destination: string;
+    run: () => Promise<number>;
+    successMessage: (t: UseProviderAccountsPageReturn["t"], count: number) => string;
+    failedMessage: (t: UseProviderAccountsPageReturn["t"], error: string) => string;
+  };
   getDisplayEmail: (account: TAccount) => string;
   getPlanBadge: (account: TAccount) => string;
   getPlanBadgeTitle?: (account: TAccount) => string | null;
@@ -238,9 +248,15 @@ export function CodebuddySuiteAccountsSharedView<
       : [],
   );
   const [tokenInputVisible, setTokenInputVisible] = useState(false);
+  const [showSyncConfirm, setShowSyncConfirm] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
   const [showCheckinModal, setShowCheckinModal] = useState(false);
+  const syncDialogRef = useRef<HTMLDivElement>(null);
+  const cancelSyncButtonRef = useRef<HTMLButtonElement>(null);
+  const syncDialogTitleId = useId();
+  const syncDialogDescriptionId = useId();
+  const { accountSync } = platformConfig;
 
   const timeDisplayMode = useUiConfigStore((s) => s.timeDisplayMode);
 
@@ -343,6 +359,8 @@ export function CodebuddySuiteAccountsSharedView<
     oauthManualCallbackSubmitting,
     oauthManualCallbackError,
     oauthSupportsManualCallback,
+    oauthMethod,
+    selectOauthMethod,
     handleSubmitOauthCallbackUrl,
     handleInjectToVSCode,
     handleOpenWebview,
@@ -353,6 +371,9 @@ export function CodebuddySuiteAccountsSharedView<
     formatDate,
     normalizeTag,
   } = page;
+
+  const showDevtoolsOauth = platformConfig.showDevtoolsOauth === true;
+  const isDevtoolsOauth = showDevtoolsOauth && oauthMethod === "secondary";
 
   // Keep the submitted text in state for IPC and error recovery, but keep the
   // native text area empty until the successful import closes the dialog.
@@ -411,6 +432,12 @@ export function CodebuddySuiteAccountsSharedView<
     void confirmDeleteTag();
   });
   useEscClose(showCheckinModal, () => setShowCheckinModal(false));
+  useEscCloseTopmost(showSyncConfirm, () => setShowSyncConfirm(false), syncDialogRef);
+  useModalFocusTrap(syncDialogRef, showSyncConfirm);
+
+  useEffect(() => {
+    if (showSyncConfirm) cancelSyncButtonRef.current?.focus();
+  }, [showSyncConfirm]);
 
   const toggleFilterTypeValue = useCallback((value: string) => {
     setFilterTypes((prev) => {
@@ -425,22 +452,21 @@ export function CodebuddySuiteAccountsSharedView<
     setFilterTypes([]);
   }, []);
 
-  const handleSync = useCallback(async () => {
-    if (!platformConfig.runSync) return;
+  const confirmSync = useCallback(async () => {
+    if (!accountSync || !showSyncConfirm || syncing || accounts.length === 0) return;
+    setShowSyncConfirm(false);
     setSyncing(true);
     setSyncMessage(null);
     try {
-      const count = await platformConfig.runSync();
-      setSyncMessage(platformConfig.syncSuccessMessage?.(t, count) ?? null);
+      const count = await accountSync.run();
+      setSyncMessage(accountSync.successMessage(t, count));
       setTimeout(() => setSyncMessage(null), 3000);
     } catch (err) {
-      setSyncMessage(
-        platformConfig.syncFailedMessage?.(t, String(err)) ?? String(err),
-      );
+      setSyncMessage(accountSync.failedMessage(t, String(err)));
     } finally {
       setSyncing(false);
     }
-  }, [platformConfig, t]);
+  }, [accountSync, accounts.length, showSyncConfirm, syncing, t]);
 
   const isAbnormalAccount = useCallback(
     (account: TAccount) => !platformConfig.getUsage(account).isNormal,
@@ -552,6 +578,8 @@ export function CodebuddySuiteAccountsSharedView<
   const renderUsageInfo = useCallback(
     (account: TAccount) => {
       const usage = platformConfig.getUsage(account);
+      const planBadge = resolvePlanKey(account);
+      const badgeClass = platformConfig.getPlanBadgeClass?.(planBadge, account) || resolveTierBadgeClass(planBadge);
       return (
         <DosageNotifyUsageStatus
           usage={usage}
@@ -559,6 +587,8 @@ export function CodebuddySuiteAccountsSharedView<
           accountLabel={maskAccountText(
             platformConfig.getDisplayEmail(account),
           )}
+          accountBadge={<span className={`diagnostic-dialog-badge tier-badge account-picker-plan ${badgeClass}`}
+            title={platformConfig.getPlanBadgeTitle?.(account) || planBadge}>{planBadge}</span>}
           normalText={t(`${platformConfig.usagePrefix}.usageNormal`, "正常")}
           abnormalText={t(
             `${platformConfig.usagePrefix}.usageAbnormal`,
@@ -573,13 +603,11 @@ export function CodebuddySuiteAccountsSharedView<
             "用量状态详情",
           )}
           accountText={t("common.shared.columns.account", "账号")}
-          confirmText={t("common.confirm", "确认")}
-          closeText={t("common.close", "关闭")}
           classPrefix={platformConfig.usagePrefix}
         />
       );
     },
-    [locale, maskAccountText, platformConfig, t],
+    [locale, maskAccountText, platformConfig, resolvePlanKey, resolveTierBadgeClass, t],
   );
 
   const getQuotaUpdatedAtMs = platformConfig.getQuotaUpdatedAtMs ?? getAccountQuotaUpdatedAtMs;
@@ -749,6 +777,12 @@ export function CodebuddySuiteAccountsSharedView<
               {planBadge}
             </span>}
           </div>
+          {isProviderProxyPlatform(platformConfig.quickSettingsType)
+            && (platformConfig.canUseAccountProxy?.(account) ?? true) && (
+              <div className="provider-account-proxy-row">
+                <ProviderAccountProxyButton platform={platformConfig.quickSettingsType} accountId={account.id} />
+              </div>
+            )}
           {accountTags.length > 0 && (
             <div className="card-tags">
               {visibleTags.map((tag, idx) => (
@@ -791,13 +825,6 @@ export function CodebuddySuiteAccountsSharedView<
               </button>
               <button
                 className="card-action-btn"
-                onClick={() => openTagModal(account.id)}
-                title={t("accounts.editTags", "编辑标签")}
-              >
-                <Tag size={14} />
-              </button>
-              <button
-                className="card-action-btn"
                 onClick={() => handleRefresh(account.id)}
                 disabled={refreshing === account.id}
                 title={t("common.shared.refreshQuota", "刷新")}
@@ -807,35 +834,44 @@ export function CodebuddySuiteAccountsSharedView<
                   className={refreshing === account.id ? "loading-spinner" : ""}
                 />
               </button>
-              <button
-                className="card-action-btn export-btn"
-                onClick={() => handleExportByIds([account.id])}
-                title={t("common.shared.export.title", "导出")}
-              >
-                <Upload size={14} />
-              </button>
-              {handleOpenWebview && (
+              <ResponsiveDisclosure variant="card">
                 <button
                   className="card-action-btn"
-                  onClick={() => handleOpenWebview(account.id)}
-                  disabled={webviewing === account.id}
-                  title={t("common.shared.webSession.open")}
+                  onClick={() => openTagModal(account.id)}
+                  title={t("accounts.editTags", "编辑标签")}
                 >
-                  {webviewing === account.id ? (
-                    <RefreshCw size={14} className="loading-spinner" />
-                  ) : (
-                    <Globe size={14} />
-                  )}
+                  <Tag size={14} />
                 </button>
-              )}
-              {platformConfig.renderCardActionExtra?.(account)}
-              <button
-                className="card-action-btn danger"
-                onClick={() => handleDelete(account.id)}
-                title={t("common.delete", "删除")}
-              >
-                <Trash2 size={14} />
-              </button>
+                <button
+                  className="card-action-btn export-btn"
+                  onClick={() => handleExportByIds([account.id])}
+                  title={t("common.shared.export.title", "导出")}
+                >
+                  <Upload size={14} />
+                </button>
+                {handleOpenWebview && (
+                  <button
+                    className="card-action-btn"
+                    onClick={() => handleOpenWebview(account.id)}
+                    disabled={webviewing === account.id}
+                    title={t("common.shared.webSession.open")}
+                  >
+                    {webviewing === account.id ? (
+                      <RefreshCw size={14} className="loading-spinner" />
+                    ) : (
+                      <Globe size={14} />
+                    )}
+                  </button>
+                )}
+                {platformConfig.renderCardActionExtra?.(account)}
+                <button
+                  className="card-action-btn danger"
+                  onClick={() => handleDelete(account.id)}
+                  title={t("common.delete", "删除")}
+                >
+                  <Trash2 size={14} />
+                </button>
+              </ResponsiveDisclosure>
             </div>
           </div>
         </div>
@@ -935,13 +971,6 @@ export function CodebuddySuiteAccountsSharedView<
               </button>
               <button
                 className="action-btn"
-                onClick={() => openTagModal(account.id)}
-                title={t("accounts.editTags", "编辑标签")}
-              >
-                <Tag size={14} />
-              </button>
-              <button
-                className="action-btn"
                 onClick={() => handleRefresh(account.id)}
                 disabled={refreshing === account.id}
                 title={t("common.shared.refreshQuota", "刷新")}
@@ -951,35 +980,44 @@ export function CodebuddySuiteAccountsSharedView<
                   className={refreshing === account.id ? "loading-spinner" : ""}
                 />
               </button>
-              <button
-                className="action-btn"
-                onClick={() => handleExportByIds([account.id])}
-                title={t("common.shared.export.title", "导出")}
-              >
-                <Upload size={14} />
-              </button>
-              {handleOpenWebview && (
+              <ResponsiveDisclosure variant="row">
                 <button
                   className="action-btn"
-                  onClick={() => handleOpenWebview(account.id)}
-                  disabled={webviewing === account.id}
-                  title={t("common.shared.webSession.open")}
+                  onClick={() => openTagModal(account.id)}
+                  title={t("accounts.editTags", "编辑标签")}
                 >
-                  {webviewing === account.id ? (
-                    <RefreshCw size={14} className="loading-spinner" />
-                  ) : (
-                    <Globe size={14} />
-                  )}
+                  <Tag size={14} />
                 </button>
-              )}
-              {platformConfig.renderCardActionExtra?.(account)}
-              <button
-                className="action-btn danger"
-                onClick={() => handleDelete(account.id)}
-                title={t("common.delete", "删除")}
-              >
-                <Trash2 size={14} />
-              </button>
+                <button
+                  className="action-btn"
+                  onClick={() => handleExportByIds([account.id])}
+                  title={t("common.shared.export.title", "导出")}
+                >
+                  <Upload size={14} />
+                </button>
+                {handleOpenWebview && (
+                  <button
+                    className="action-btn"
+                    onClick={() => handleOpenWebview(account.id)}
+                    disabled={webviewing === account.id}
+                    title={t("common.shared.webSession.open")}
+                  >
+                    {webviewing === account.id ? (
+                      <RefreshCw size={14} className="loading-spinner" />
+                    ) : (
+                      <Globe size={14} />
+                    )}
+                  </button>
+                )}
+                {platformConfig.renderCardActionExtra?.(account)}
+                <button
+                  className="action-btn danger"
+                  onClick={() => handleDelete(account.id)}
+                  title={t("common.delete", "删除")}
+                >
+                  <Trash2 size={14} />
+                </button>
+              </ResponsiveDisclosure>
             </div>
           </td>
         </tr>
@@ -1059,7 +1097,7 @@ export function CodebuddySuiteAccountsSharedView<
         </div>
       )}
 
-      <div className="toolbar">
+      <AccountOverviewToolbar>
         <div className="toolbar-left">
           <div className="search-box">
             <Search size={16} className="search-icon" />
@@ -1089,92 +1127,94 @@ export function CodebuddySuiteAccountsSharedView<
               <LayoutGrid size={16} />
             </button>
           </div>
-          <MultiSelectFilterDropdown
-            options={tierFilterOptions}
-            selectedValues={filterTypes}
-            allLabel={t('common.shared.filter.all', '全部 ({{count}})', { count: tierSummary.all })}
-            filterLabel={t("common.shared.filterLabel", "筛选")}
-            clearLabel={t("accounts.clearFilter", "清空筛选")}
-            emptyLabel={t("common.none", "暂无")}
-            ariaLabel={t("common.shared.filterLabel", "筛选")}
-            onToggleValue={toggleFilterTypeValue}
-            onClear={clearFilterTypes}
-          />
-          <div className="tag-filter" ref={tagFilterRef}>
-            <button
-              type="button"
-              className={`tag-filter-btn ${tagFilter.length > 0 ? "active" : ""}`}
-              onClick={() => setShowTagFilter((prev) => !prev)}
-            >
-              <Tag size={14} />
-              {tagFilter.length > 0
-                ? `${t("accounts.filterTagsCount", "标签")}(${tagFilter.length})`
-                : t("accounts.filterTags", "标签筛选")}
-            </button>
-            {showTagFilter && (
-              <div
-                ref={page.tagFilterPanelRef}
-                className={`tag-filter-panel ${page.tagFilterPanelPlacement === "top" ? "open-top" : ""}`}
+          <ResponsiveDisclosure variant="filters" label={(filterTypes.length + tagFilter.length) ? t('common.activeFilters', { count: filterTypes.length + tagFilter.length }) : t('accounts.filterLabel')} showLabel>
+            <MultiSelectFilterDropdown
+              options={tierFilterOptions}
+              selectedValues={filterTypes}
+              allLabel={t('common.shared.filter.all', '全部 ({{count}})', { count: tierSummary.all })}
+              filterLabel={t("common.shared.filterLabel", "筛选")}
+              clearLabel={t("accounts.clearFilter", "清空筛选")}
+              emptyLabel={t("common.none", "暂无")}
+              ariaLabel={t("common.shared.filterLabel", "筛选")}
+              onToggleValue={toggleFilterTypeValue}
+              onClear={clearFilterTypes}
+            />
+            <div className="tag-filter" ref={tagFilterRef}>
+              <button
+                type="button"
+                className={`tag-filter-btn ${tagFilter.length > 0 ? "active" : ""}`}
+                onClick={() => setShowTagFilter((prev) => !prev)}
               >
-                {availableTags.length === 0 ? (
-                  <div className="tag-filter-empty">
-                    {t("accounts.noAvailableTags", "暂无可用标签")}
-                  </div>
-                ) : (
-                  <>
-                    <div className="tag-filter-header">
-                      <label className="group-toggle">
-                        <input
-                          type="checkbox"
-                          checked={groupByTag}
-                          onChange={() => setGroupByTag(!groupByTag)}
-                        />{" "}
-                        {t("accounts.groupByTag", "按标签分组")}
-                      </label>
+                <Tag size={14} />
+                {tagFilter.length > 0
+                  ? `${t("accounts.filterTagsCount", "标签")}(${tagFilter.length})`
+                  : t("accounts.filterTags", "标签筛选")}
+              </button>
+              {showTagFilter && (
+                <div
+                  ref={page.tagFilterPanelRef}
+                  className={`tag-filter-panel ${page.tagFilterPanelPlacement === "top" ? "open-top" : ""}`}
+                >
+                  {availableTags.length === 0 ? (
+                    <div className="tag-filter-empty">
+                      {t("accounts.noAvailableTags", "暂无可用标签")}
                     </div>
-                    <div
-                      className="tag-filter-list"
-                      style={page.tagFilterScrollContainerStyle}
-                    >
-                      {availableTags.map((tag) => (
-                        <label key={tag} className="tag-filter-item">
+                  ) : (
+                    <>
+                      <div className="tag-filter-header">
+                        <label className="group-toggle">
                           <input
                             type="checkbox"
-                            checked={tagFilter.includes(tag)}
-                            onChange={() => toggleTagFilterValue(tag)}
-                          />
-                          <span>{tag}</span>
+                            checked={groupByTag}
+                            onChange={() => setGroupByTag(!groupByTag)}
+                          />{" "}
+                          {t("accounts.groupByTag", "按标签分组")}
                         </label>
-                      ))}
-                    </div>
-                    <div className="tag-filter-actions">
-                      <button
-                        type="button"
-                        className="tag-filter-action-btn"
-                        disabled={availableTags.every((tag) => tagFilter.includes(tag))}
-                        onClick={() =>
-                          availableTags.forEach((tag) => {
-                            if (!tagFilter.includes(tag)) toggleTagFilterValue(tag);
-                          })
-                        }
+                      </div>
+                      <div
+                        className="tag-filter-list"
+                        style={page.tagFilterScrollContainerStyle}
                       >
-                        {t("common.selectAll", "全选")}
-                      </button>
-                      {tagFilter.length > 0 && (
+                        {availableTags.map((tag) => (
+                          <label key={tag} className="tag-filter-item">
+                            <input
+                              type="checkbox"
+                              checked={tagFilter.includes(tag)}
+                              onChange={() => toggleTagFilterValue(tag)}
+                            />
+                            <span>{tag}</span>
+                          </label>
+                        ))}
+                      </div>
+                      <div className="tag-filter-actions">
                         <button
                           type="button"
-                          className="tag-filter-clear"
-                          onClick={clearTagFilter}
+                          className="tag-filter-action-btn"
+                          disabled={availableTags.every((tag) => tagFilter.includes(tag))}
+                          onClick={() =>
+                            availableTags.forEach((tag) => {
+                              if (!tagFilter.includes(tag)) toggleTagFilterValue(tag);
+                            })
+                          }
                         >
-                          {t("common.shared.clear", "清除")}
+                          {t("common.selectAll", "全选")}
                         </button>
-                      )}
-                    </div>
-                  </>
-                )}
-              </div>
-            )}
-          </div>
+                        {tagFilter.length > 0 && (
+                          <button
+                            type="button"
+                            className="tag-filter-clear"
+                            onClick={clearTagFilter}
+                          >
+                            {t("common.shared.clear", "清除")}
+                          </button>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          </ResponsiveDisclosure>
         </div>
         <div className="toolbar-right">
           <button
@@ -1184,33 +1224,6 @@ export function CodebuddySuiteAccountsSharedView<
           >
             <Plus size={14} />
           </button>
-          {platformConfig.runSync && platformConfig.syncButtonTitle && (
-            <button
-              className="btn btn-secondary icon-only"
-              onClick={handleSync}
-              disabled={syncing || accounts.length === 0}
-              title={platformConfig.syncButtonTitle(t)}
-            >
-              {syncing ? (
-                <RefreshCw size={14} className="loading-spinner" />
-              ) : (
-                <ArrowRightLeft size={14} />
-              )}
-            </button>
-          )}
-          {CheckinModal && (
-            <button
-              className="btn btn-secondary icon-only"
-              onClick={() => setShowCheckinModal(true)}
-              disabled={accounts.length === 0}
-              title={t(
-                platformConfig.checkinModalTitleKey ?? "workbuddy.checkin.modalTitle",
-                platformConfig.checkinModalTitleDefault ?? "每日签到",
-              )}
-            >
-              <CalendarCheck size={14} />
-            </button>
-          )}
           <button
             className="btn btn-secondary icon-only"
             onClick={handleRefreshAll}
@@ -1222,50 +1235,81 @@ export function CodebuddySuiteAccountsSharedView<
               className={refreshingAll ? "loading-spinner" : ""}
             />
           </button>
-          <button
-            className="btn btn-secondary icon-only"
-            onClick={togglePrivacyMode}
-            title={
-              privacyModeEnabled
-                ? t("privacy.showSensitive", "显示邮箱")
-                : t("privacy.hideSensitive", "隐藏邮箱")
-            }
-          >
-            {privacyModeEnabled ? <EyeOff size={14} /> : <Eye size={14} />}
-          </button>
-          <button
-            className="btn btn-secondary icon-only"
-            onClick={() => openAddModal("token")}
-            disabled={importing}
-            title={t("common.shared.import.label", "导入")}
-          >
-            <Download size={14} />
-          </button>
-          <button
-            className="btn btn-secondary export-btn icon-only"
-            onClick={() => void handleExport(filteredIds)}
-            disabled={exporting || filteredIds.length === 0}
-            title={
-              exportSelectionCount > 0
-                ? `${t("common.shared.export.title", "导出")} (${exportSelectionCount})`
-                : t("common.shared.export.title", "导出")
-            }
-          >
-            <Upload size={14} />
-          </button>
-          {platformConfig.quickSettingsType && (
-            <QuickSettingsPopover type={platformConfig.quickSettingsType} />
-          )}
-          {platformConfig.accountPlatformKey === 'workbuddy_ai' && (
-            <LaunchPathSettingsButton app="workbuddy_ai" iconOnly />
-          )}
+          <ResponsiveDisclosure>
+            {accountSync && (
+              <button
+                className="btn btn-secondary icon-only"
+                onClick={() => setShowSyncConfirm(true)}
+                disabled={syncing || accounts.length === 0}
+                aria-haspopup="dialog"
+                title={t("common.shared.accountSync.title", { destination: accountSync.destination })}
+              >
+                {syncing ? (
+                  <RefreshCw size={14} className="loading-spinner" />
+                ) : (
+                  <ArrowRightLeft size={14} />
+                )}
+              </button>
+            )}
+            {CheckinModal && (
+              <button
+                className="btn btn-secondary icon-only"
+                onClick={() => setShowCheckinModal(true)}
+                disabled={accounts.length === 0}
+                title={t(
+                  platformConfig.checkinModalTitleKey ?? "workbuddy.checkin.modalTitle",
+                  platformConfig.checkinModalTitleDefault ?? "每日签到",
+                )}
+              >
+                <CalendarCheck size={14} />
+              </button>
+            )}
+            <button
+              className="btn btn-secondary icon-only"
+              onClick={togglePrivacyMode}
+              title={
+                privacyModeEnabled
+                  ? t("privacy.showSensitive", "显示邮箱")
+                  : t("privacy.hideSensitive", "隐藏邮箱")
+              }
+            >
+              {privacyModeEnabled ? <EyeOff size={14} /> : <Eye size={14} />}
+            </button>
+            <button
+              className="btn btn-secondary icon-only"
+              onClick={() => openAddModal("token")}
+              disabled={importing}
+              title={t("common.shared.import.label", "导入")}
+            >
+              <Download size={14} />
+            </button>
+            <button
+              className="btn btn-secondary export-btn icon-only"
+              onClick={() => void handleExport(filteredIds)}
+              disabled={exporting || filteredIds.length === 0}
+              title={
+                exportSelectionCount > 0
+                  ? `${t("common.shared.export.title", "导出")} (${exportSelectionCount})`
+                  : t("common.shared.export.title", "导出")
+              }
+            >
+              <Upload size={14} />
+            </button>
+            {platformConfig.quickSettingsType && (
+              <QuickSettingsPopover type={platformConfig.quickSettingsType} />
+            )}
+            {platformConfig.accountPlatformKey === 'workbuddy_ai' && (
+              <LaunchPathSettingsButton app="workbuddy_ai" iconOnly />
+            )}
+          </ResponsiveDisclosure>
         </div>
-      </div>
+      </AccountOverviewToolbar>
 
       {(accounts.length > 0 || grouping.groups.length > 0) && (
         <AccountSelectionToolbar
           selectedCount={selected.size}
           allSelected={isAllPaginatedSelected}
+          hasSelectedInScope={paginatedIds.some((id) => selected.has(id))}
           disabled={paginatedIds.length === 0}
           onToggleSelectAll={() => toggleSelectAll(paginatedIds)}
           onClearSelection={() => toggleSelectAll(Array.from(selected))}
@@ -1555,7 +1599,7 @@ export function CodebuddySuiteAccountsSharedView<
                 {platformConfig.showMfaQuickCode !== false && (
                   <MfaQuickCodeSelect />
                 )}
-                {addTab === "oauth" && (
+                {addTab === "oauth" && addStatus !== "success" && (
                   <div className="add-section oauth-section">
                     {platformConfig.oauthProviderControl}
                     {platformConfig.reauthorizingAccount && (
@@ -1571,11 +1615,25 @@ export function CodebuddySuiteAccountsSharedView<
                         </strong>
                       </div>
                     )}
+                    {showDevtoolsOauth && (
+                      <div className="suite-oauth-methods" role="group"
+                        aria-label={t("common.shared.addModal.oauth")}>
+                        <button type="button" className="btn btn-secondary"
+                          aria-pressed={!isDevtoolsOauth} onClick={() => selectOauthMethod("primary")}>
+                          <Globe size={16} aria-hidden="true" />
+                          {t("common.shared.oauth.browserAuth")}
+                        </button>
+                        <button type="button" className="btn btn-secondary"
+                          aria-pressed={isDevtoolsOauth} onClick={() => selectOauthMethod("secondary")}>
+                          <img src={wxideIcon} alt="" width={16} height={16} />
+                          {t("common.shared.oauth.devtoolsLogin")}
+                        </button>
+                      </div>
+                    )}
                     <p className="section-desc">
-                      {t(
-                        platformConfig.oauthDescKey,
-                        platformConfig.oauthDescDefault,
-                      )}
+                      {isDevtoolsOauth
+                        ? t("common.shared.oauth.devtoolsDesc")
+                        : t(platformConfig.oauthDescKey, platformConfig.oauthDescDefault)}
                     </p>
                     {oauthPrepareError ? (
                       <div className="add-status error">
@@ -1587,6 +1645,29 @@ export function CodebuddySuiteAccountsSharedView<
                         >
                           {t("common.shared.oauth.retry", "重新生成授权信息")}
                         </button>
+                      </div>
+                    ) : isDevtoolsOauth && oauthUrl ? (
+                      <div className="suite-devtools-oauth">
+                        {oauthCompleteError ? (
+                          <div className="add-status error">
+                            <CircleAlert size={16} />
+                            <span>{oauthCompleteError}</span>
+                            <button type="button" className="btn btn-sm btn-outline" onClick={handleRetryOauth}>
+                              {t("common.shared.oauth.retry")}
+                            </button>
+                          </div>
+                        ) : (
+                          <>
+                            <img className="suite-devtools-oauth-code" src={oauthUrl}
+                              alt={t("common.shared.oauth.devtoolsLogin")} />
+                            {oauthPolling && (
+                              <div className="add-status loading" role="status">
+                                <RefreshCw size={16} className="loading-spinner" aria-hidden="true" />
+                                <span>{t("common.shared.oauth.waiting")}</span>
+                              </div>
+                            )}
+                          </>
+                        )}
                       </div>
                     ) : oauthUrl ? (
                       <div className="oauth-url-section">
@@ -1632,51 +1713,27 @@ export function CodebuddySuiteAccountsSharedView<
                             )}
                           </p>
                         )}
-                        <div
-                          className={
-                            platformConfig.showOauthIncognitoOpenButton
-                              ? "zcode-oauth-window-actions"
-                              : undefined
-                          }
-                        >
-                          <button
-                            className="btn btn-primary btn-full"
-                            onClick={() =>
-                              void handleOpenOauthUrlWithMode(false)
-                            }
-                          >
-                            <Globe size={16} />
-                            {platformConfig.showOauthIncognitoOpenButton
-                              ? t(
-                                  "common.shared.oauth.normalWindow",
-                                  "打开授权窗口",
-                                )
-                              : platformConfig.oauthOpenButtonKey
-                                ? t(
-                                    platformConfig.oauthOpenButtonKey,
-                                    platformConfig.oauthOpenButtonDefault ??
-                                      "打开授权窗口",
-                                  )
-                                : t(
-                                    "common.shared.oauth.openBrowser",
-                                    "在浏览器中打开",
-                                  )}
-                          </button>
-                          {platformConfig.showOauthIncognitoOpenButton && (
-                            <button
-                              className="btn btn-secondary btn-full"
-                              onClick={() =>
-                                void handleOpenOauthUrlWithMode(true)
-                              }
-                            >
-                              <ShieldCheck size={16} />
-                              {t(
-                                "common.shared.oauth.incognitoWindow",
-                                "打开无痕授权窗口",
-                              )}
+                        <ExternalAuthorizationAction
+                          platform={platformKey}
+                          url={oauthUrl}
+                          label={!platformConfig.showOauthIncognitoOpenButton && platformConfig.oauthOpenButtonKey
+                            ? t(platformConfig.oauthOpenButtonKey, platformConfig.oauthOpenButtonDefault ?? t("common.shared.oauth.openBrowser"))
+                            : undefined}
+                        />
+                        {platformConfig.showOauthIncognitoOpenButton && (
+                          <div className="zcode-oauth-window-actions">
+                            <button type="button" className="btn btn-secondary btn-full"
+                              onClick={() => void handleOpenOauthUrlWithMode(false)}>
+                              <Globe size={16} />
+                              {t("common.shared.oauth.normalWindow")}
                             </button>
-                          )}
-                        </div>
+                            <button type="button" className="btn btn-secondary btn-full"
+                              onClick={() => void handleOpenOauthUrlWithMode(true)}>
+                              <ShieldCheck size={16} />
+                              {t("common.shared.oauth.incognitoWindow")}
+                            </button>
+                          </div>
+                        )}
                         {oauthPolling && (
                           <div className="add-status loading">
                             <RefreshCw size={16} className="loading-spinner" />
@@ -1773,7 +1830,7 @@ export function CodebuddySuiteAccountsSharedView<
                         </span>
                       </div>
                     )}
-                    <div
+                    {!isDevtoolsOauth && <div
                       className={`oauth-feature-card ${platformConfig.oauthFeatureCardClassName} oauth`}
                     >
                       <p className="feature-title">
@@ -1802,7 +1859,7 @@ export function CodebuddySuiteAccountsSharedView<
                           )}
                         </li>
                       </ul>
-                    </div>
+                    </div>}
                   </div>
                 )}
                 {addTab === "token" && (
@@ -1997,6 +2054,67 @@ export function CodebuddySuiteAccountsSharedView<
           </div>,
           document.body,
         )}
+
+      {showSyncConfirm && accountSync && createPortal(
+        <div className="modal-overlay">
+          <div
+            ref={syncDialogRef}
+            className="modal confirm-modal"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby={syncDialogTitleId}
+            aria-describedby={syncDialogDescriptionId}
+            tabIndex={-1}
+          >
+            <div className="modal-header">
+              <h2 id={syncDialogTitleId}>
+                {t("common.shared.accountSync.dialogTitle")}
+              </h2>
+              <button
+                type="button"
+                className="modal-close"
+                onClick={() => setShowSyncConfirm(false)}
+                aria-label={t("common.close", "关闭")}
+              >
+                <X />
+              </button>
+            </div>
+            <div className="modal-body" id={syncDialogDescriptionId}>
+              <div className="suite-account-sync-direction">
+                <div className="suite-account-sync-platform">
+                  <span>{t("common.shared.accountSync.source")}</span>
+                  <strong>{accountSync.source}</strong>
+                </div>
+                <ArrowRight size={24} aria-hidden="true" />
+                <div className="suite-account-sync-platform suite-account-sync-destination">
+                  <span>{t("common.shared.accountSync.destination")}</span>
+                  <strong>{accountSync.destination}</strong>
+                </div>
+              </div>
+              <p className="suite-account-sync-note">{t("common.shared.accountSync.confirmMessage")}</p>
+            </div>
+            <div className="modal-footer">
+              <button
+                ref={cancelSyncButtonRef}
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setShowSyncConfirm(false)}
+              >
+                {t("common.cancel", "取消")}
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => void confirmSync()}
+                disabled={accounts.length === 0}
+              >
+                {t("common.shared.accountSync.confirm")}
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body,
+      )}
 
       {deleteConfirm && (
         <div className="modal-overlay">

@@ -1,5 +1,8 @@
 //! Optional country gate for launches initiated inside Cockpit only.
 use super::process::CodexLaunchProxy;
+#[cfg(target_os = "macos")]
+#[path = "codex_proxy_macos_system.rs"]
+mod macos_system;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -10,8 +13,17 @@ use std::{
 
 const UNKNOWN: &str = "PROXY_COUNTRY_UNAVAILABLE";
 const STORAGE: &str = "PROXY_COUNTRY_STORAGE";
+const DAMAGED: &str = "PROXY_COUNTRY_POLICY_DAMAGED";
+const MAX_POLICY_BYTES: usize = 1024 * 1024;
 const ENDPOINT: &str = "https://chatgpt.com/cdn-cgi/trace";
 static POLICY_LOCK: Mutex<()> = Mutex::new(());
+
+pub(crate) fn system_proxy_for_probe() -> Result<Option<String>, String> {
+    #[cfg(target_os = "macos")]
+    return macos_system::proxy_for_url(ENDPOINT);
+    #[cfg(not(target_os = "macos"))]
+    Ok(super::codex_local_access::system_proxy_url_for_target(ENDPOINT))
+}
 
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -45,24 +57,40 @@ fn policy_path() -> Result<PathBuf, String> {
 fn read_policies(path: &Path) -> Result<BTreeMap<String, String>, String> {
     match std::fs::symlink_metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
-        Ok(m) if m.is_file() && !m.file_type().is_symlink() && m.len() <= 1024 * 1024 => (),
+        Ok(m) if m.is_file() && !m.file_type().is_symlink() => {
+            if m.len() > MAX_POLICY_BYTES as u64 {
+                return Err(DAMAGED.into());
+            }
+        }
         _ => return Err(STORAGE.into()),
     }
-    let raw = std::fs::read_to_string(path).map_err(|_| STORAGE)?;
-    let values: BTreeMap<String, String> =
-        super::secure_account_storage::deserialize_encrypted_snapshot(&raw).map_err(|_| STORAGE)?;
-    if values.len() > 4096 || values.values().any(|c| !country_valid(c)) {
-        return Err(STORAGE.into());
-    }
-    Ok(values)
+    let raw = std::fs::read_to_string(path).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::InvalidData {
+            DAMAGED
+        } else {
+            STORAGE
+        }
+    })?;
+    super::secure_account_storage::deserialize_encrypted_snapshot(&raw).map_err(|_| DAMAGED.into())
 }
 pub fn policy(account: &str) -> Result<CountryPolicy, String> {
     let _lock = POLICY_LOCK.lock().map_err(|_| STORAGE)?;
-    Ok(CountryPolicy {
-        expected_country: read_policies(&policy_path()?)?
-            .get(&policy_key(account)?)
-            .cloned(),
-    })
+    let key = policy_key(account)?;
+    selected_policy(read_policies(&policy_path()?)?, &key)
+}
+
+fn selected_policy(
+    mut policies: BTreeMap<String, String>,
+    account: &str,
+) -> Result<CountryPolicy, String> {
+    let expected_country = policies.remove(account);
+    if expected_country
+        .as_deref()
+        .is_some_and(|country| !country_valid(country))
+    {
+        return Err("PROXY_COUNTRY_INVALID".into());
+    }
+    Ok(CountryPolicy { expected_country })
 }
 pub fn save_policy(account: &str, expected: Option<String>) -> Result<CountryPolicy, String> {
     let expected = expected
@@ -86,12 +114,43 @@ pub fn save_policy(account: &str, expected: Option<String>) -> Result<CountryPol
     let raw =
         super::secure_account_storage::serialize_account_file("codex-proxy-country", &policies)
             .map_err(|_| STORAGE)?;
+    if raw.len() > MAX_POLICY_BYTES {
+        return Err(STORAGE.into());
+    }
     super::atomic_write::write_secret_string_atomic(&path, &raw).map_err(|_| STORAGE)?;
     invalidate_report(account);
     Ok(CountryPolicy {
         expected_country: expected,
     })
 }
+pub fn reset_damaged_policies() -> Result<(), String> {
+    let _lock = POLICY_LOCK.lock().map_err(|_| STORAGE)?;
+    if backup_damaged_policies(&policy_path()?)? {
+        super::logger::log_info(
+            "[Codex Country Check] unreadable policy snapshot backed up and reset",
+        );
+        if let Ok(mut checks) = CHECKS.lock() {
+            checks.clear();
+        }
+    }
+    Ok(())
+}
+
+fn backup_damaged_policies(path: &Path) -> Result<bool, String> {
+    match read_policies(path) {
+        // Another dialog may already have recovered the store. Keep its work.
+        Ok(_) => return Ok(false),
+        Err(error) if error == DAMAGED => (),
+        Err(error) => return Err(error),
+    }
+    let backup = path.with_file_name(format!(
+        "codex-proxy-country.unreadable-{}.json",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::rename(path, backup).map_err(|_| STORAGE)?;
+    Ok(true)
+}
+
 fn parse_country(body: &[u8]) -> Result<String, String> {
     let text = std::str::from_utf8(body).map_err(|_| UNKNOWN)?;
     let mut found = text.lines().filter_map(|line| line.strip_prefix("loc="));
@@ -184,35 +243,47 @@ fn route_for_check(
             };
             if explicit.is_some() {
                 (explicit, env.get("no_proxy").cloned(), source)
-            } else if let Some(url) =
-                super::codex_local_access::system_proxy_url_for_target(ENDPOINT)
-            {
-                (Some(url), env.get("no_proxy").cloned(), "system")
             } else {
-                (None, env.get("no_proxy").cloned(), "network")
+                let route = system_proxy_for_probe()?;
+                let source = if route.is_some() { "system" } else { "network" };
+                (route, env.get("no_proxy").cloned(), source)
             }
         }
     })
 }
 include!("codex_proxy_country_reports.rs");
-pub fn verify_profile(home: &Path, account: &str, proxy: &CodexLaunchProxy) -> Result<(), String> {
-    if !cfg!(windows) {
-        return Ok(());
-    }
-    super::codex_proxy_dotenv::verify(home, account, proxy)
+pub async fn check_projected_launch(
+    app: &tauri::AppHandle,
+    account: Option<&str>,
+    home: &Path,
+    proxy: &CodexLaunchProxy,
+) -> Result<(), String> {
+    check_launch(app, account, home, Some(proxy)).await?;
+    verify_profile(home, account.unwrap_or("__client__"), proxy).await
 }
-pub fn verify_or_stop(
+
+async fn verify_profile(home: &Path, account: &str, proxy: &CodexLaunchProxy) -> Result<(), String> {
+    let (home, account, proxy) = (home.to_path_buf(), account.to_owned(), proxy.clone());
+    tokio::task::spawn_blocking(move || super::codex_proxy_dotenv::verify(&home, &account, &proxy))
+        .await
+        .map_err(|_| "PROXY_ENV_STORAGE")?
+}
+pub async fn verify_or_stop(
     home: &Path,
     account: &str,
     pid: u32,
     proxy: &CodexLaunchProxy,
 ) -> Result<(), String> {
-    if let Err(error) = verify_profile(home, account, proxy) {
-        super::process::close_pid(pid, 5).map_err(|_| "PROXY_LAUNCH_STOP_FAILED")?;
+    if let Err(error) = verify_profile(home, account, proxy).await {
+        tokio::task::spawn_blocking(move || super::process::close_pid(pid, 5))
+            .await
+            .map_err(|_| "PROXY_LAUNCH_STOP_FAILED")?
+            .map_err(|_| "PROXY_LAUNCH_STOP_FAILED")?;
         return Err(error);
     }
     Ok(())
 }
+
 #[cfg(test)]
-#[path = "codex_proxy_launch_guard_tests.rs"]
-mod tests;
+#[path = "codex_proxy_country_recovery_tests.rs"]
+mod recovery_tests;

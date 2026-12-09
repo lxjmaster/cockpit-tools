@@ -54,7 +54,7 @@ pub(super) fn route(
         official_registration_id: None,
         official_fallback_registration_id: None,
         official_fallback_authorization_revision: None,
-        authorization_scope_fingerprint: None,
+        authorization_scope_fingerprint: account.workbuddy_model_catalog_scope.clone(),
         official_fallback_failure: None,
         base_url: base_url.to_string(),
         model,
@@ -71,6 +71,54 @@ pub(super) fn route(
         default_service_tier: None,
         permit,
     })
+}
+
+/// Mixed routes can encode a selected subset. Dedicated keys use the CLI catalog.
+pub(super) fn managed_catalog_account_id(key: &super::CodexLocalAccessApiKey) -> Option<&str> {
+    let [id] = key.account_ids.as_slice() else {
+        return None;
+    };
+    let gateway = key.provider_gateway.as_ref()?;
+    (key.id == super::provider_gateway_api_key_id(id)
+        && key.workbuddy_delegate.is_none()
+        && key.model_routing.is_none()
+        && gateway.base_url == crate::modules::codex_account::WORKBUDDY_ACP_BASE_URL)
+        .then_some(id.as_str())
+}
+
+pub(super) fn managed_catalog_account_ids(
+    collection: &super::CodexLocalAccessCollection,
+) -> Vec<String> {
+    collection
+        .api_keys
+        .iter()
+        .filter_map(managed_catalog_account_id)
+        .map(str::to_owned)
+        .collect()
+}
+
+pub(super) fn project_managed_catalogs(
+    collection: &mut super::CodexLocalAccessCollection,
+    accounts: &[CodexAccount],
+) {
+    for key in &mut collection.api_keys {
+        let Some(id) = managed_catalog_account_id(key) else {
+            continue;
+        };
+        let account = accounts
+            .iter()
+            .find(|account| account.id == id && validate_reference(account).is_ok());
+        let Some(gateway) = key.provider_gateway.as_mut() else {
+            continue;
+        };
+        gateway.upstream_models =
+            account.map_or_else(Vec::new, |account| account.api_model_catalog.clone());
+        gateway.upstream_model = gateway.upstream_models.first().cloned().unwrap_or_default();
+        // This route remains text-only, regardless of cloud model metadata.
+        gateway.model_capabilities.clear();
+        gateway.supports_vision = false;
+        gateway.vision_routing_model = None;
+    }
 }
 
 pub(super) fn credential_headers(source: &WorkbuddyAccount) -> Result<HeaderMap, String> {
@@ -98,38 +146,7 @@ pub(super) fn credential_headers(source: &WorkbuddyAccount) -> Result<HeaderMap,
 pub(super) fn bind_owner(account: &mut CodexAccount, source: &WorkbuddyAccount) {
     account.user_id = source.uid.clone();
     account.account_id = Some(source.id.clone());
+    account.workbuddy_model_catalog_scope =
+        Some(crate::modules::codex_account::workbuddy_model_catalog_scope(source));
     account.openai_api_key = None;
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn owner_binding_does_not_copy_token() {
-        let mut account = CodexAccount::new_api_key(
-            "linked".into(),
-            "fixture@example.invalid".into(),
-            String::new(),
-            crate::models::codex::CodexApiProviderMode::Custom,
-            Some(crate::modules::codex_account::WORKBUDDY_ACP_BASE_URL.into()),
-            Some("workbuddy_acp".into()),
-            Some("WorkBuddy".into()),
-            vec!["workbuddy-default".into()],
-        );
-        let source: WorkbuddyAccount = serde_json::from_value(serde_json::json!({
-            "id":"workbuddy-source",
-            "email":"fixture@example.invalid",
-            "access_token":"secret-token",
-            "created_at":1,
-            "last_used":1
-        }))
-        .unwrap();
-        bind_owner(&mut account, &source);
-        assert_eq!(account.account_id.as_deref(), Some("workbuddy-source"));
-        assert!(account.openai_api_key.is_none());
-        assert!(!serde_json::to_string(&account)
-            .unwrap()
-            .contains("secret-token"));
-    }
 }

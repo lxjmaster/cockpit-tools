@@ -81,16 +81,6 @@
   text-decoration: underline;
 }
 
-.codebuddy-accounts-page .quota-error-detail {
-  white-space: pre-wrap;
-  word-break: break-word;
-  line-height: 1.4;
-}
-
-.codebuddy-accounts-page .codebuddy-usage-detail-modal {
-  max-width: 560px;
-}
-
 .codebuddy-accounts-page .codebuddy-quota-query-modal {
   max-width: 720px;
 }
@@ -559,6 +549,22 @@
   justify-content: space-between;
   padding: 10px 12px;
   gap: 8px;
+  cursor: default;
+}
+
+button.quota-category-header {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+button.quota-category-header:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
 }
 
 .quota-category-info {

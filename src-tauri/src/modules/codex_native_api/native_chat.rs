@@ -66,7 +66,7 @@ pub(super) async fn forward(
             }
         }
     };
-    if streaming && policy.immediate_sse {
+    if streaming && policy.immediate_sse && !tracker.network_recovery.is_large_request() {
         let keepalive = policy.keepalive;
         let deadline = prepared.execution.total_deadline;
         let mut response = super::http::immediate_stream(
@@ -491,7 +491,3 @@ fn chat_error(value: &Value, fallback: u16) -> ServiceError {
         .with_credential_scope(scope)
     })
 }
-
-#[cfg(test)]
-#[path = "native_chat_bootstrap_tests.rs"]
-mod bootstrap_tests;

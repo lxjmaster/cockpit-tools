@@ -102,6 +102,8 @@ pub struct GeneralConfig {
     pub codex_app_native_predictions_enabled: bool,
     /// Codex WSL 配置目录 (Windows Only)
     pub codex_wsl_config_dir: String,
+    /// Gemini 桌面端自动刷新间隔（分钟），-1 表示禁用
+    pub gemini_desktop_auto_refresh_minutes: i32,
     /// Zed 自动刷新间隔（分钟），-1 表示禁用
     pub zed_auto_refresh_minutes: i32,
     /// GitHub Copilot 自动刷新间隔（分钟），-1 表示禁用
@@ -296,6 +298,10 @@ pub struct GeneralConfig {
     pub auto_switch_enabled: bool,
     /// 自动切号阈值（百分比）
     pub auto_switch_threshold: i32,
+    pub auto_switch_claude_enabled: bool,
+    pub auto_switch_claude_threshold: Option<i32>,
+    pub auto_switch_antigravity_enabled: bool,
+    pub auto_switch_antigravity_threshold: Option<i32>,
     /// 是否启用 Credits 阈值自动切号
     pub auto_switch_credits_enabled: bool,
     /// Credits 自动切号阈值（剩余值）
@@ -628,7 +634,7 @@ fn read_antigravity_product_json_metadata(root: &Path) -> Option<AntigravityInst
         let Ok(value) = serde_json::from_str::<serde_json::Value>(&content) else {
             continue;
         };
-        #[cfg(any(target_os = "linux", test))]
+        #[cfg(target_os = "linux")]
         if antigravity_product_json_is_explicitly_unrelated(&value) {
             continue;
         }
@@ -650,7 +656,7 @@ fn read_antigravity_product_json_metadata(root: &Path) -> Option<AntigravityInst
     None
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 fn antigravity_product_json_is_explicitly_unrelated(value: &serde_json::Value) -> bool {
     if json_string_field(value, &["ideVersion"]).is_some() {
         return false;
@@ -1304,6 +1310,7 @@ fn is_general_config_patch_field(key: &str) -> bool {
             | "codex_app_api_quota_compat_enabled"
             | "codex_app_native_predictions_enabled"
             | "codex_wsl_config_dir"
+            | "gemini_desktop_auto_refresh_minutes"
             | "zed_auto_refresh_minutes"
             | "ghcp_auto_refresh_minutes"
             | "windsurf_auto_refresh_minutes"
@@ -1415,6 +1422,10 @@ fn is_general_config_patch_field(key: &str) -> bool {
             | "antigravity_dual_switch_no_restart_enabled"
             | "auto_switch_enabled"
             | "auto_switch_threshold"
+            | "auto_switch_claude_enabled"
+            | "auto_switch_claude_threshold"
+            | "auto_switch_antigravity_enabled"
+            | "auto_switch_antigravity_threshold"
             | "auto_switch_credits_enabled"
             | "auto_switch_credits_threshold"
             | "auto_switch_window_thresholds_enabled"
@@ -1504,6 +1515,8 @@ fn apply_general_config_updates(
     }
     let mut next: UserConfig = serde_json::from_value(value)
         .map_err(|error| format!("通用配置字段类型无效: {}", error))?;
+    next.auto_switch_claude_threshold = next.auto_switch_claude_threshold.map(|value| value.clamp(0, 100));
+    next.auto_switch_antigravity_threshold = next.auto_switch_antigravity_threshold.map(|value| value.clamp(0, 100));
 
     if updates.contains_key("language") {
         next.language = next.language.to_lowercase();
@@ -1675,4 +1688,25 @@ fn apply_general_config_updates(
 
     *current = next;
     Ok(())
+}
+
+#[cfg(test)]
+mod antigravity_quota_query_tests {
+    use super::*;
+
+    #[test]
+    fn retired_agy_setting_is_ignored_on_load_and_cannot_be_updated() {
+        let key = "antigravity_quota_use_agy";
+        let mut saved = serde_json::to_value(UserConfig::default()).unwrap();
+        saved["auto_refresh_minutes"] = 9.into();
+        for enabled in [true, false] {
+            saved[key] = enabled.into();
+            let mut config: UserConfig = serde_json::from_value(saved.clone()).unwrap();
+            assert_eq!(config.auto_refresh_minutes, 9);
+            assert!(serde_json::to_value(&config).unwrap().get(key).is_none());
+
+            let updates = JsonMap::from_iter([(key.to_owned(), enabled.into())]);
+            assert!(apply_general_config_updates(&mut config, &updates).is_err());
+        }
+    }
 }

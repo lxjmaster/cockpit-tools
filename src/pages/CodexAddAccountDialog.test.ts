@@ -11,14 +11,16 @@ function nodes(value: any): Node[] {
 }
 
 function loadDialog(window: EventTarget) {
-  return loadHookModule(new URL('./CodexAddAccountDialog.tsx', import.meta.url), {
+  const hook = loadHookModule(new URL('./CodexAddAccountDialog.tsx', import.meta.url), {
     'react-dom': { createPortal: (value: unknown) => value },
     '../components/codex/CodexProviderModelCatalog': { CodexProviderModelCatalog: 'ProviderModelCatalog' },
     '../components/codex/OpenAIUsageSettingsDialog': { OpenAIUsageKeyField: 'UsageKeyField' },
     '../components/codex/ChatGptPlanDialog': { ChatGptPlanDialog: 'PlanDialog' },
     '../components/ModalErrorMessage': { ModalErrorMessage: 'ErrorMessage' },
+    '../components/AuthorizationLinkField': { AuthorizationLinkField: 'AuthorizationLink' },
     '../components/MfaQuickCodeSelect': { MfaQuickCodeSelect: 'MfaSelect' },
     '../components/SingleSelectDropdown': { SingleSelectDropdown: 'Dropdown' },
+    '../components/authorization/AuthorizationBrowserButton': { AuthorizationBrowserButton: 'BrowserButton' },
     '../utils/reducedMotion': { scrollElementIntoView() {} },
     '../hooks/useEscClose': { useEscCloseTopmost() {} },
     '../hooks/useModalFocusTrap': { useModalFocusTrap() {} },
@@ -27,6 +29,15 @@ function loadDialog(window: EventTarget) {
     '../utils/codexProviderPresets': { resolveOllamaLocalPlaceholderKey },
     '../utils/codexAccountProxy': { canUseCodexOAuthAccountProxy: () => false },
   }, { window, document: { body: {} }, Event, Error });
+  const dialog = hook.exports.CodexAddAccountDialog;
+  hook.exports.CodexAddAccountDialog = (props: Record<string, unknown>) => dialog({
+    oauthSelectedBrowser: {
+      opening: false, browser: null, remember: false, error: null,
+      select() {}, setRemember() {}, async open() {},
+    },
+    ...props,
+  });
+  return hook;
 }
 
 test('the existing add-account dialog no longer embeds official authorization', () => {
@@ -96,16 +107,15 @@ test('a failed browser launch remains visible in the mode picker and can be retr
   const button = (tree: Node[], label: string) => tree.find((node) => node.type === 'button'
     && [node.props.children].flat().includes(label))!;
   const overlay = (tree: Node[]) => tree.find((node) => node.props.className === 'modal-overlay codex-browser-login-mode-overlay');
-  button(render(), 'common.shared.oauth.openBrowser').props.onClick();
-  assert.equal(overlay(render())?.props.onClick, undefined);
-  button(render(), 'codex.oauth.browserMode.incognito').props.onClick();
-  assert.equal(button(render(), 'codex.oauth.browserMode.normal').props.disabled, true);
+  button(render(), 'common.shared.oauth.incognitoWindow').props.onClick();
   first.reject(new Error('Browser unavailable'));
   await settlePromises();
   const failed = render();
   assert.ok(overlay(failed));
+  assert.equal(overlay(failed)?.props.onClick, undefined);
   assert.ok(failed.some((node) => node.type === 'ErrorMessage' && node.props.message === 'Browser unavailable'));
-  button(failed, 'codex.oauth.browserMode.normal').props.onClick();
+  failed.find((node) => node.type === 'BrowserButton'
+    && node.props.label === 'codex.oauth.browserMode.normal')!.props.onOpenAuthorization();
   await settlePromises();
   assert.equal(overlay(render()), undefined);
   assert.deepEqual(attempts, [['oauth', true], ['oauth', false]]);

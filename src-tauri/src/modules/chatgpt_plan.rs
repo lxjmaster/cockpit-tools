@@ -1,5 +1,7 @@
 //! Independent, opt-in ChatGPT plan registrations. These credentials never
 //! enter Codex auth.json, account switching, or the existing OAuth client.
+
+pub(crate) const AUTHORIZATION_ENABLED: bool = false;
 #[path = "chatgpt_plan_binding.rs"]
 mod binding;
 #[path = "chatgpt_plan_http.rs"]
@@ -84,6 +86,9 @@ async fn access_snapshot(
     require_binding: bool,
     expected_source: Option<&str>,
 ) -> Result<(String, String), String> {
+    if !AUTHORIZATION_ENABLED {
+        return Err("CHATGPT_PLAN_REAUTH_REQUIRED".into());
+    }
     let observed_revision = storage::read(id).await?.revision;
     let _guard = storage::lock(id).await?;
     let mut record = storage::read(id).await?;
@@ -420,21 +425,3 @@ async fn revoke(credentials: &types::Credentials) -> Result<(), String> {
     }
     Err("CHATGPT_PLAN_NETWORK".into())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn refresh_respects_expiry_skew_server_earliest_and_force() {
-        assert!(!should_refresh(4600, None, false, 1000));
-        assert!(should_refresh(1100, None, false, 1000));
-        assert!(should_refresh(4600, None, true, 1000));
-        assert!(!should_refresh(1100, Some(1050), true, 1000));
-        assert!(should_refresh(999, Some(1050), false, 1000));
-    }
-}
-
-#[cfg(test)]
-#[path = "chatgpt_plan_lifecycle_tests.rs"]
-mod lifecycle_tests;

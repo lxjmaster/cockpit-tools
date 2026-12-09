@@ -1,38 +1,21 @@
+use super::{antigravity_paths, vscode_inject};
 use crate::{models::Account, utils::protobuf};
 use base64::{engine::general_purpose, Engine as _};
-use rusqlite::{Connection, Error as SqliteError, ErrorCode, OptionalExtension};
+use rusqlite::{
+    Connection, Error as SqliteError, ErrorCode, OptionalExtension, TransactionBehavior,
+};
 use std::path::{Path, PathBuf};
+
+const AUTH_SYNC_KEY: &str =
+    r#"secret://{"extensionId":"google.google-antigravity","key":"antigravity.authSync"}"#;
 
 /// 获取 Antigravity IDE 数据库路径
 pub fn get_db_path() -> Result<PathBuf, String> {
-    #[cfg(target_os = "macos")]
-    {
-        let home = dirs::home_dir().ok_or("无法获取 Home 目录")?;
-        let path =
-            home.join("Library/Application Support/Antigravity IDE/User/globalStorage/state.vscdb");
-        if path.exists() {
-            return Ok(path);
-        }
-        return Err(format!("数据库文件不存在: {:?}", path));
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        let path = crate::modules::antigravity_paths::state_db_path()?;
-        if path.exists() {
-            return Ok(path);
-        }
-        return Err(format!("数据库文件不存在: {:?}", path));
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        let home = dirs::home_dir().ok_or("无法获取 Home 目录")?;
-        let path = home.join(".config/Antigravity IDE/User/globalStorage/state.vscdb");
-        if path.exists() {
-            return Ok(path);
-        }
-        return Err(format!("数据库文件不存在: {:?}", path));
+    let path = antigravity_paths::state_db_path()?;
+    if path.exists() {
+        Ok(path)
+    } else {
+        Err(format!("数据库文件不存在: {:?}", path))
     }
 }
 
@@ -57,16 +40,10 @@ pub fn inject_token_to_path(
     refresh_token: &str,
     expiry: i64,
 ) -> Result<String, String> {
-    inject_token_to_path_with_metadata(
-        db_path,
-        access_token,
-        refresh_token,
-        expiry,
-        None,
-        None,
-        None,
-        None,
-    )
+    write_auth_transaction(db_path, |conn| {
+        inject_unified_oauth_token(conn, access_token, refresh_token, expiry, None, None, None)?;
+        write_enterprise_and_onboarding(conn, None)
+    })
 }
 
 /// 推导账号的 is_gcp_tos 属性（优先使用 token 中的显式字段，若缺失则通过配额层级返回的 is_gcp_tos 判定）
@@ -103,18 +80,75 @@ pub fn resolve_account_project_id(account: &Account) -> Option<String> {
 
 /// 按账号数据注入 Token 到指定数据库路径。
 pub fn inject_account_token_to_path(db_path: &Path, account: &Account) -> Result<String, String> {
-    let resolved_is_gcp_tos = resolve_account_is_gcp_tos(account);
-    let resolved_project_id = resolve_account_project_id(account);
-    inject_token_to_path_with_metadata(
-        db_path,
+    write_auth_transaction(db_path, |conn| write_account_auth(conn, account, true))
+}
+
+/// Shared auth can start with an empty profile. Use the IDE's ItemTable schema
+/// and stage the whole SQLite update before writing the system credential.
+pub(super) fn inject_ide_account_to_profile(
+    profile_dir: &Path,
+    account: &Account,
+    sync_credentials: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let db_path = antigravity_paths::profile_state_db(profile_dir);
+    std::fs::create_dir_all(db_path.parent().expect("state.vscdb has a parent"))
+        .map_err(|error| format!("创建 IDE 数据库目录失败: {error}"))?;
+    let mut conn = Connection::open(&db_path).map_err(|e| format!("打开数据库失败: {e}"))?;
+    let has_item_table = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ItemTable')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(|error| format!("读取 IDE 数据库结构失败: {error}"))?;
+    let auth_sync = if has_item_table {
+        read_ide_auth_sync(&conn)?
+    } else {
+        None
+    };
+    // Keychain access can block on authorization. Check the snapshot again
+    // under the write lock before using the result.
+    let keep_auth_sync = auth_sync
+        .as_deref()
+        .is_some_and(|value| ide_auth_sync_matches(value, profile_dir, account));
+    commit_auth_transaction(&mut conn, |conn| {
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)",
+            [],
+        )
+        .map_err(|error| format!("初始化 IDE 数据库失败: {error}"))?;
+        if read_ide_auth_sync(conn)? != auth_sync {
+            return Err("IDE authSync 已变更，请重试切号".to_string());
+        }
+        if auth_sync.is_some() && !keep_auth_sync {
+            // The extension publishes this notification from live auth status.
+            conn.execute("DELETE FROM ItemTable WHERE key = ?", [AUTH_SYNC_KEY])
+                .map_err(|error| format!("清理 IDE authSync 失败: {error}"))?;
+        }
+        write_account_auth(conn, account, false)?;
+        sync_credentials()
+    })
+}
+
+fn write_account_auth(
+    conn: &Connection,
+    account: &Account,
+    preserve_unknown_user_status: bool,
+) -> Result<(), String> {
+    inject_unified_oauth_token(
+        conn,
         &account.token.access_token,
         &account.token.refresh_token,
         account.token.expiry_timestamp,
-        resolved_is_gcp_tos,
+        resolve_account_is_gcp_tos(account),
         account.token.id_token.as_deref(),
-        Some(account.email.as_str()),
-        resolved_project_id.as_deref(),
-    )
+        Some(&account.email),
+    )?;
+    let email = account.email.trim();
+    if !email.is_empty() {
+        inject_user_status(conn, email, preserve_unknown_user_status)?;
+    }
+    write_enterprise_and_onboarding(conn, resolve_account_project_id(account).as_deref())
 }
 
 /// 注入 Token 到 antigravityUnifiedStateSync.oauthToken
@@ -128,37 +162,38 @@ pub fn inject_unified_oauth_token_to_path(
     inject_unified_oauth_token(&conn, access_token, refresh_token, expiry, None, None, None)
 }
 
-fn inject_token_to_path_with_metadata(
+fn write_auth_transaction(
     db_path: &Path,
-    access_token: &str,
-    refresh_token: &str,
-    expiry: i64,
-    is_gcp_tos: Option<bool>,
-    id_token: Option<&str>,
-    email: Option<&str>,
-    project_id: Option<&str>,
+    write: impl FnOnce(&Connection) -> Result<(), String>,
 ) -> Result<String, String> {
     crate::modules::logger::log_info(&format!("注入 Token 到数据库: {:?}", db_path));
+    let mut conn = Connection::open(db_path).map_err(|e| format!("打开数据库失败: {}", e))?;
+    commit_auth_transaction(&mut conn, write)?;
+    crate::modules::logger::log_info("Token 注入成功");
+    Ok(format!("Token 注入成功！\n数据库: {:?}", db_path))
+}
 
-    let conn = Connection::open(db_path).map_err(|e| format!("打开数据库失败: {}", e))?;
-    inject_unified_oauth_token(
-        &conn,
-        access_token,
-        refresh_token,
-        expiry,
-        is_gcp_tos,
-        id_token,
-        email,
-    )?;
+fn commit_auth_transaction(
+    conn: &mut Connection,
+    write: impl FnOnce(&Connection) -> Result<(), String>,
+) -> Result<(), String> {
+    let transaction = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|error| format!("启动认证写入事务失败: {error}"))?;
+    write(&transaction)?;
+    transaction
+        .commit()
+        .map_err(|error| format!("提交认证写入事务失败: {error}"))
+}
 
-    if let Some(email) = email.map(str::trim).filter(|value| !value.is_empty()) {
-        inject_user_status(&conn, email)?;
-    }
-
-    if let Some(project_id) = project_id.map(str::trim).filter(|value| !value.is_empty()) {
-        inject_enterprise_project_preference(&conn, project_id)?;
+fn write_enterprise_and_onboarding(
+    conn: &Connection,
+    project_id: Option<&str>,
+) -> Result<(), String> {
+    if let Some(project_id) = project_id {
+        inject_enterprise_project_preference(conn, project_id)?;
     } else {
-        clear_enterprise_project_preference(&conn)?;
+        clear_enterprise_project_preference(conn)?;
     }
 
     // 注入 Onboarding 标记
@@ -169,8 +204,39 @@ fn inject_token_to_path_with_metadata(
     )
     .map_err(|e| format!("写入 Onboarding 标记失败: {}", e))?;
 
-    crate::modules::logger::log_info("Token 注入成功");
-    Ok(format!("Token 注入成功！\n数据库: {:?}", db_path))
+    Ok(())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct IdeAuthSync {
+    signed_in: bool,
+    email: String,
+    is_gcp_tos: Option<bool>,
+}
+
+fn read_ide_auth_sync(conn: &Connection) -> Result<Option<Vec<u8>>, String> {
+    conn.query_row(
+        "SELECT COALESCE(CAST(value AS BLOB), X'') FROM ItemTable WHERE key = ?",
+        [AUTH_SYNC_KEY],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(|error| format!("读取 IDE authSync 失败: {error}"))
+}
+
+fn ide_auth_sync_matches(value: &[u8], profile_dir: &Path, account: &Account) -> bool {
+    std::str::from_utf8(value)
+        .ok()
+        .and_then(|value| vscode_inject::decode_antigravity_ide_secret(value, profile_dir).ok())
+        .and_then(|value| serde_json::from_str::<IdeAuthSync>(&value).ok())
+        .is_some_and(|status| {
+            status.signed_in
+                && !status.email.is_empty()
+                && status.email.eq_ignore_ascii_case(account.email.trim())
+                && resolve_account_is_gcp_tos(account)
+                    .is_none_or(|is_gcp_tos| status.is_gcp_tos == Some(is_gcp_tos))
+        })
 }
 
 fn inject_unified_oauth_token(
@@ -227,7 +293,11 @@ fn inject_unified_oauth_token(
     Ok(())
 }
 
-fn inject_user_status(conn: &Connection, email: &str) -> Result<(), String> {
+fn inject_user_status(
+    conn: &Connection,
+    email: &str,
+    preserve_unknown_user_status: bool,
+) -> Result<(), String> {
     const USER_STATUS_KEY: &str = "antigravityUnifiedStateSync.userStatus";
 
     // 检查是否已存在 userStatus；如果已存在且属于同一个账号，绝不覆盖，避免抹掉已缓存的模型与特性
@@ -249,7 +319,9 @@ fn inject_user_status(conn: &Connection, email: &str) -> Result<(), String> {
 
         if existing_email
             .as_deref()
-            .is_none_or(|previous| previous.eq_ignore_ascii_case(email))
+            .map_or(preserve_unknown_user_status, |previous| {
+                previous.eq_ignore_ascii_case(email)
+            })
         {
             crate::modules::logger::log_info(
                 "antigravityUnifiedStateSync.userStatus 保留现有缓存，由 Language Server 动态同步",
@@ -312,127 +384,5 @@ pub fn write_service_machine_id(service_machine_id: &str) -> Result<(), String> 
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::models::{Account, QuotaData, TokenData};
-
-    fn make_test_account(is_gcp_tos: Option<bool>, quota: Option<QuotaData>) -> Account {
-        let mut token = TokenData::new(
-            "access".to_string(),
-            "refresh".to_string(),
-            3600,
-            Some("test@example.com".to_string()),
-            None,
-            None,
-        );
-        token.is_gcp_tos = is_gcp_tos;
-        let mut account = Account::new("id-1".to_string(), "test@example.com".to_string(), token);
-        account.quota = quota;
-        account
-    }
-
-    #[test]
-    fn test_inject_user_status_replaces_state_from_previous_account() {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch("CREATE TABLE ItemTable(key TEXT PRIMARY KEY, value BLOB);")
-            .unwrap();
-
-        inject_user_status(&conn, "first@example.com").unwrap();
-        assert_eq!(
-            read_user_status_email(&conn).as_deref(),
-            Some("first@example.com")
-        );
-
-        // 同一账号重复注入：保留已缓存的完整配置
-        inject_user_status(&conn, "first@example.com").unwrap();
-        assert_eq!(
-            read_user_status_email(&conn).as_deref(),
-            Some("first@example.com")
-        );
-
-        // IDE/Cockpit databases can store the base64 as TEXT or BLOB.
-        inject_user_status(&conn, "second@example.com").unwrap();
-        assert_eq!(read_user_status_email(&conn).as_deref(), Some("second@example.com"));
-        conn.execute_batch("UPDATE ItemTable SET value = CAST(value AS BLOB);").unwrap();
-        inject_user_status(&conn, "third@example.com").unwrap();
-        assert_eq!(read_user_status_email(&conn).as_deref(), Some("third@example.com"));
-    }
-
-    fn read_user_status_email(conn: &Connection) -> Option<String> {
-        let value: Vec<u8> = conn
-            .query_row(
-                "SELECT CAST(value AS BLOB) FROM ItemTable WHERE key = 'antigravityUnifiedStateSync.userStatus'",
-                [],
-                |row| row.get(0),
-            )
-            .ok()?;
-        let topic = general_purpose::STANDARD.decode(value.as_slice()).ok()?;
-        protobuf::extract_email_from_unified_user_status(&topic)
-    }
-
-    #[test]
-    fn test_resolve_account_is_gcp_tos_from_token() {
-        let acc_true = make_test_account(Some(true), None);
-        assert_eq!(resolve_account_is_gcp_tos(&acc_true), Some(true));
-
-        let acc_false = make_test_account(Some(false), None);
-        assert_eq!(resolve_account_is_gcp_tos(&acc_false), Some(false));
-    }
-
-    #[test]
-    fn test_resolve_account_is_gcp_tos_from_quota() {
-        let mut quota = QuotaData::new();
-        quota.is_gcp_tos = Some(true);
-        let acc = make_test_account(None, Some(quota));
-        assert_eq!(resolve_account_is_gcp_tos(&acc), Some(true));
-
-        let mut quota_tier = QuotaData::new();
-        quota_tier.tier_id = Some("standard-tier".to_string());
-        let acc_tier = make_test_account(None, Some(quota_tier));
-        assert_eq!(resolve_account_is_gcp_tos(&acc_tier), None);
-
-        let mut quota_sub = QuotaData::new();
-        quota_sub.subscription_tier = Some("standard-tier".to_string());
-        let acc_sub = make_test_account(None, Some(quota_sub));
-        assert_eq!(resolve_account_is_gcp_tos(&acc_sub), None);
-
-        let mut quota_free = QuotaData::new();
-        quota_free.tier_id = Some("free-tier".to_string());
-        let acc_free = make_test_account(None, Some(quota_free));
-        assert_eq!(resolve_account_is_gcp_tos(&acc_free), None);
-    }
-
-    #[test]
-    fn test_resolve_account_project_id() {
-        // 1. Token 显式设置优先
-        let mut acc_token = make_test_account(Some(true), None);
-        acc_token.token.project_id = Some("custom-project".to_string());
-        assert_eq!(
-            resolve_account_project_id(&acc_token),
-            Some("custom-project".to_string())
-        );
-
-        // 2. 配额中设置的 project_id 次之
-        let mut quota = QuotaData::new();
-        quota.project_id = Some("quota-project".to_string());
-        let acc_quota = make_test_account(Some(false), Some(quota));
-        assert_eq!(
-            resolve_account_project_id(&acc_quota),
-            Some("quota-project".to_string())
-        );
-
-        // 3. 过滤历史脏数据 aicode-consumers
-        let mut acc_dirty = make_test_account(Some(true), None);
-        acc_dirty.token.project_id = Some("aicode-consumers".to_string());
-        assert_eq!(resolve_account_project_id(&acc_dirty), None);
-
-        // 4. GCP ToS 账号若无真实项目 ID 也返回 None，绝不凭空捏造假项目
-        let acc_tos = make_test_account(Some(true), None);
-        assert_eq!(resolve_account_project_id(&acc_tos), None);
-
-        // 5. 普通非 GCP ToS 个人账号返回 None
-        let acc_personal = make_test_account(Some(false), None);
-        assert_eq!(resolve_account_project_id(&acc_personal), None);
-    }
-}
-
+#[path = "db_tests.rs"]
+mod tests;

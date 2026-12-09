@@ -1066,7 +1066,7 @@ fn opencode_go_catalog_upgrade_adds_vision_once_and_respects_explicit_settings()
             Some("Relay"),
         )
         .expect("resolve relay config");
-        super::write_api_provider_to_config_toml_with_options(&base_dir, &relay_config, false)
+        super::write_api_provider_to_config_toml_with_options(&base_dir, &relay_config, false, true)
             .expect("write relay provider");
 
         let relay_content = fs::read_to_string(&config_path).expect("read relay config");
@@ -1077,7 +1077,7 @@ fn opencode_go_catalog_upgrade_adds_vision_once_and_respects_explicit_settings()
         let official_config =
             resolve_api_provider_config(None, Some(CodexApiProviderMode::OpenaiBuiltin), None, None)
                 .expect("resolve official config");
-        super::write_api_provider_to_config_toml_with_options(&base_dir, &official_config, false)
+        super::write_api_provider_to_config_toml_with_options(&base_dir, &official_config, false, true)
             .expect("write official provider");
 
         let content = fs::read_to_string(&config_path).expect("read official config");
@@ -1106,7 +1106,7 @@ fn opencode_go_catalog_upgrade_adds_vision_once_and_respects_explicit_settings()
                 Some("Relay"),
             )
             .expect("resolve relay");
-            super::write_api_provider_to_config_toml_with_options(&base_dir, &relay, false)
+            super::write_api_provider_to_config_toml_with_options(&base_dir, &relay, false, true)
                 .expect("write relay config and snapshot");
             assert!(base_dir.join(super::CODEX_PROVIDER_OVERRIDE_FILE).is_file());
 
@@ -1138,7 +1138,7 @@ fn opencode_go_catalog_upgrade_adds_vision_once_and_respects_explicit_settings()
                 None,
             )
             .expect("resolve builtin");
-            super::write_api_provider_to_config_toml_with_options(&base_dir, &official, false)
+            super::write_api_provider_to_config_toml_with_options(&base_dir, &official, false, true)
                 .expect("switch to official account");
             let content = fs::read_to_string(&config_path).expect("read final config");
             let doc = crate::modules::codex_config_format::read_codex_config_doc_from_str(&content)
@@ -1199,7 +1199,7 @@ wire_api = "responses"
             resolve_api_provider_config(None, Some(CodexApiProviderMode::OpenaiBuiltin), None, None)
                 .expect("resolve builtin");
 
-        super::write_api_provider_to_config_toml_with_options(&base_dir, &official, false)
+        super::write_api_provider_to_config_toml_with_options(&base_dir, &official, false, true)
             .expect("restore original user provider");
         let content = fs::read_to_string(&config_path).expect("read restored config");
         let doc = crate::modules::codex_config_format::read_codex_config_doc_from_str(&content)
@@ -1237,7 +1237,7 @@ requires_openai_auth = true
         let official_config =
             resolve_api_provider_config(None, Some(CodexApiProviderMode::OpenaiBuiltin), None, None)
                 .expect("resolve official config");
-        super::write_api_provider_to_config_toml_with_options(&base_dir, &official_config, false)
+        super::write_api_provider_to_config_toml_with_options(&base_dir, &official_config, false, true)
             .expect("write official provider");
 
         let content = fs::read_to_string(&config_path).expect("read config");
@@ -2263,7 +2263,7 @@ multi_agent = true
             false,
             true,
             "responses",
-        )
+         true)
         .expect("write config");
 
         let content = fs::read_to_string(&config_path).expect("read config");
@@ -2746,7 +2746,7 @@ multi_agent = true
             false,
             true,
             "responses",
-        )
+         true)
         .expect("write config");
 
         let content = fs::read_to_string(&config_path).expect("read config");
@@ -2778,7 +2778,7 @@ multi_agent = true
             false,
             true,
             "responses",
-        )
+         true)
         .expect("write config");
 
         let content = fs::read_to_string(&config_path).expect("read config");
@@ -2804,7 +2804,7 @@ fn local_gateway_projection_keeps_legacy_openai_route_across_refreshes() {
         provider.base_url = Some(url.into());
         write_api_key_bearer_provider_override_to_config_toml(
             &dir, &provider, "agt_codex_test_only", true, true, bound, "responses",
-        ).unwrap();
+         true).unwrap();
         let doc = fs::read_to_string(dir.join("config.toml")).unwrap().parse::<Document>().unwrap();
         assert_eq!(doc.get("openai_base_url").and_then(|item| item.as_str()), expected);
     }
