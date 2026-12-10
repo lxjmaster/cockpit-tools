@@ -4626,6 +4626,9 @@
         "apiKeyUrlInvalid": "Use an HTTP(S) management-page URL without embedded credentials; enter API keys in the key field."
       },
       "saveSuccess": "Model provider saved.",
+      "accountSyncPending": "Provider settings were saved, but later steps are incomplete. {{error}}",
+      "accountSavedRefreshPending": "The account was saved, but the API service refresh failed. Save again to retry the refresh. {{error}}",
+      "accountBusy": "A running task or another edit is using this account. Try saving later. ({{code}})",
       "confirmDeleteWithAccounts": "Delete provider “{{name}}” and its {{count}} linked accounts?",
       "confirmDelete": "Delete provider \"{{name}}\"?",
       "deleteFailed": "Failed to delete provider: {{error}}",

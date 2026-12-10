@@ -4626,6 +4626,9 @@
         "apiKeyUrlInvalid": "请填写不含内嵌凭据的 HTTP(S) 管理页面网址；API Key 请填入密钥栏。"
       },
       "saveSuccess": "模型供应商已保存",
+      "accountSyncPending": "供应商配置已保存，后续步骤尚未完成。{{error}}",
+      "accountSavedRefreshPending": "账户已保存，API 服务刷新失败；再次保存将重试刷新。{{error}}",
+      "accountBusy": "账户正由运行中的任务或其他修改占用，请稍后保存。（{{code}}）",
       "confirmDeleteWithAccounts": "确认删除供应商「{{name}}」及其关联的 {{count}} 个账号吗？",
       "confirmDelete": "确认删除供应商「{{name}}」吗？",
       "deleteFailed": "删除供应商失败：{{error}}",

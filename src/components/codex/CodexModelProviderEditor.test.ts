@@ -11,9 +11,10 @@ import { buildProviderModelVisionCapabilities } from '../../utils/codexModelProv
 import { resolveCodexApiProviderPresetId, resolveOllamaLocalPlaceholderKey } from '../../utils/codexProviderPresets';
 import { isValidProviderApiKeyUrl } from '../../utils/codexProviderApiKeyUrl';
 import { resolveCodexProviderCapabilityProfile } from '../../utils/codexProviderGateway';
-import { isCodexApiKeyAccount } from '../../types/codex';
+import { isCodexApiKeyAccount, type CodexAccount } from '../../types/codex';
 import { isOpenAIOfficialUsageUrl } from '../../utils/openaiOfficialUsage';
 import { currentCustomProviderUsageState, customProviderUsageBinding, parseCustomProviderUsage } from '../../utils/codexCustomProviderUsage';
+import { CodexCredentialRefreshPendingError, createCodexCredentialSaveRecovery } from '../../utils/codexCredentialSaveRecovery';
 
 const file = ts.createSourceFile('manager.tsx', readFileSync(new URL('./CodexModelProviderManager.tsx', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 function bind(name: string, state: Record<string, any>) {
@@ -33,10 +34,11 @@ function harness() {
     supportsWebsockets: true, modelCatalog: ['default'], supportsVision: false, createdAt: 1, updatedAt: 1,
     apiKeys: [ { id: 'a', apiKey: 'fixture-a', name: 'A', modelCatalog: ['model-a'], modelContextWindows: { 'model-a': 1000 } },
       { id: 'b', apiKey: 'fixture-b', name: 'B', modelCatalog: ['model-b'], supportsVision: true } ] };
-  const accounts = provider.apiKeys.map((key: any) => ({ id: key.id, email: `${key.id}@example.invalid`, auth_mode: 'apikey',
+  const accounts: CodexAccount[] = provider.apiKeys.map((key: any) => ({ id: key.id, email: `${key.id}@example.invalid`, auth_mode: 'apikey',
     api_provider_id: provider.id, api_base_url: provider.baseUrl, openai_api_key: key.apiKey, api_sync_model_catalog_to_codex: false }));
-  const calls = { patches: [] as any[], bindings: [] as any[][], syncs: [] as any[], creates: 0, closed: 0, queries: 0, reloadMerges: [] as any[] };
-  let failSync = false, failWrite = false;
+  const calls = { patches: [] as any[], bindings: [] as any[][], syncs: [] as any[], refreshes: [] as string[], creates: 0, closed: 0, queries: 0, reloadMerges: [] as any[] };
+  let failSync = false, failWrite = false, failRefresh = false;
+  const persistedAccounts = new Map(accounts.map(account => [account.id, account]));
   const state: Record<string, any> = {
     useCallback: (value: any) => value, accounts, providers: [provider], currentEditingProvider: provider,
     resolveCodexModelProviderForApiKey, buildCodexModelProviderAccountSnapshot, findCodexModelProviderAccountIds, findCodexModelProviderForAccount, resolveCodexModelProviderForAccount,
@@ -48,6 +50,7 @@ function harness() {
     resolveEnableModePreferenceForWireApi: () => 'direct',
     selectedSponsorTemplate: null, accountEditor: null, editorModelKeyId: null, saving: false, showModal: true,
     t: (key: string, args?: any) => args?.error ? `${key}: ${args.error}` : key, parseServiceError: String,
+    CodexCredentialRefreshPendingError,
     setSaving(value: boolean) { state.saving = value; }, setShowModal(value: boolean) { state.showModal = value; },
     setFormError(value: any) { state.error = value; }, setNotice() {}, setExistingApiKeySearchQuery() {}, setEditingApiKey() {},
     setSelectedPresetId() {}, setSelectedSponsorTemplateId() {},
@@ -69,15 +72,36 @@ function harness() {
       calls.creates += 1; provider = { ...input, id: 'created', apiKeys: [{ id: 'created-key', apiKey: input.initialApiKey, name: input.initialApiKeyName }] };
       return provider;
     },
-    async updateCodexApiKeyCredentials(...args: any[]) { if (failSync) throw new Error('account save failed'); calls.bindings.push(args); },
+    async updateCodexApiKeyCredentials(...args: any[]) {
+      if (failSync) throw new Error('account save failed');
+      const previous = persistedAccounts.get(args[0]);
+      if (!previous) throw new Error('account missing');
+      calls.bindings.push(args);
+      const saved = { ...previous, id: args[1] === previous.openai_api_key ? previous.id : `${previous.id}-rotated`, openai_api_key: args[1] };
+      persistedAccounts.delete(previous.id);
+      persistedAccounts.set(saved.id, saved);
+      if (failRefresh) throw { code: 'CODEX_API_SERVICE_REFRESH_PENDING', accountId: saved.id, message: 'refresh unavailable' };
+      return saved;
+    },
     async syncCodexApiKeyProviderAccounts(input: any) { calls.syncs.push(input); return 1; },
     async emitAccountsChanged() {}, async fetchAccounts() {}, async reloadProviders(merge: boolean) { calls.reloadMerges.push(merge); },
     onAccountEditorClose() { calls.closed += 1; },
     async queryCodexModelProviderUsage() { calls.queries += 1; throw new Error('unexpected network'); },
   };
+  state.credentialSaveRecovery = createCodexCredentialSaveRecovery(
+    state.updateCodexApiKeyCredentials,
+    async (accountId: string) => {
+      calls.refreshes.push(accountId);
+      if (failRefresh) throw { code: 'CODEX_API_SERVICE_REFRESH_PENDING', accountId, message: 'refresh unavailable' };
+      const saved = persistedAccounts.get(accountId);
+      if (!saved) throw new Error('account missing');
+      return saved as any;
+    },
+  );
   for (const name of ['EMPTY_FORM', 'parseModelCatalogText', 'visionModelTextFromCapabilities', 'visionModelStatesFromCapabilities']) bind(name, state);
   bind('openEditModal', state)(provider);
   return { state, calls, provider: () => provider, failSync(value: boolean) { failSync = value; }, failWrite(value: boolean) { failWrite = value; },
+    failRefresh(value: boolean) { failRefresh = value; }, persistedAccounts,
     openAccount(index = 0) { bind('openEditModal', state)(provider, accounts[index]); },
     openSelectedKey(id: string) { bind('openEditModal', state)(provider, undefined, id); },
     save: () => bind('handleSaveProvider', state)(),
@@ -296,6 +320,55 @@ test('retry after account persistence failure reuses a newly created provider', 
   assert.match(h.state.error, /account save failed/);
   h.failSync(false); await h.save();
   assert.equal(h.calls.creates, 1); assert.equal(h.calls.bindings[0][1], 'fixture-new'); assert.equal(h.state.showModal, false);
+});
+
+test('a committed key change resumes at service refresh with the new account ID', async () => {
+  const h = harness(); h.openAccount();
+  h.state.accountEditor.apiKeyId = '__new__';
+  h.state.editorModelKeyId = '__new__';
+  h.state.form.newApiKey = 'fixture-rotated';
+  h.failRefresh(true); await h.save();
+  assert.equal(h.state.accountEditor.accountId, 'a-rotated');
+  assert.equal(h.persistedAccounts.has('a'), false);
+  assert.equal(h.calls.bindings.length, 1);
+  assert.equal(h.state.showModal, true);
+  assert.equal(h.calls.closed, 0);
+  h.failRefresh(false); await h.save();
+  assert.deepEqual(h.calls.refreshes, ['a-rotated']);
+  assert.equal(h.calls.bindings.length, 1, 'A refresh retry must not rotate or rewrite credentials');
+  assert.equal(h.state.showModal, false);
+  assert.equal(h.calls.closed, 1);
+});
+
+test('changing the account draft after a refresh failure saves against the committed ID', async () => {
+  const h = harness(); h.openAccount();
+  h.state.accountEditor.apiKeyId = '__new__';
+  h.state.editorModelKeyId = '__new__';
+  h.state.form.newApiKey = 'fixture-rotated';
+  h.failRefresh(true); await h.save();
+  h.state.form.name = 'Updated after partial save';
+  h.failRefresh(false); await h.save();
+  assert.equal(h.calls.bindings.length, 2);
+  assert.equal(h.calls.bindings[1][0], 'a-rotated');
+  assert.equal(h.calls.bindings[1][13], 'Updated after partial save');
+  assert.equal(h.state.error, null);
+  assert.equal(h.state.showModal, false);
+});
+
+test('a later editor failure retries without writing the saved account again', async () => {
+  const h = harness(); h.openAccount();
+  let failNotify = true;
+  h.state.emitAccountsChanged = async () => {
+    if (failNotify) throw new Error('fixture notification unavailable');
+  };
+  await h.save();
+  assert.match(h.state.error, /fixture notification unavailable/);
+  assert.equal(h.calls.bindings.length, 1);
+  assert.equal(h.state.showModal, true);
+  failNotify = false;
+  await h.save();
+  assert.equal(h.calls.bindings.length, 1);
+  assert.equal(h.state.showModal, false);
 });
 
 test('a provider backfilled while the account editor is open is reused without replacing its other keys', async () => {

@@ -23,6 +23,7 @@ import {
   CodexWorkbuddyDelegateProfile,
 } from '../types/codex';
 import { normalizeCodexSwitchError } from '../utils/codexSwitchAuthFailure';
+import { normalizeCodexCredentialSaveError } from '../utils/codexCredentialSaveRecovery';
 import type { CodexOAuthProxyUse } from '../utils/codexOAuthReauthProxy';
 import { getCachedCodexLaunchPreviewConfig, rememberCodexLaunchPreviewConfig } from './codexLaunchPreviewConfigService';
 
@@ -799,25 +800,38 @@ export async function updateCodexApiKeyCredentials(
   apiAuthScheme?: "x-api-key" | "bearer",
   apiSyncModelCatalogToApiService?: boolean,
 ): Promise<CodexAccount> {
-  return await invoke('update_codex_api_key_credentials', {
-    accountId,
-    apiKey,
-    apiBaseUrl: apiBaseUrl ?? null,
-    apiProviderMode: apiProviderMode ?? null,
-    apiProviderId: apiProviderId ?? null,
-    apiProviderName: apiProviderName ?? null,
-    apiModelCatalog: apiModelCatalog ?? null,
-    apiSyncModelCatalogToCodex: apiSyncModelCatalogToCodex ?? null,
-    apiSyncModelCatalogToApiService: apiSyncModelCatalogToApiService ?? null,
-    apiWireApi: apiWireApi ?? null,
-    apiAuthScheme: apiAuthScheme ?? null,
-    apiSupportsWebsockets: apiSupportsWebsockets ?? false,
-    apiSupportsVision: apiSupportsVision ?? false,
-    apiModelVisionSupport: apiModelVisionSupport ?? {},
-    apiVisionRoutingModel: apiVisionRoutingModel ?? null,
-    accountName: accountName ?? null,
-    apiModelContextWindows: apiModelContextWindows ?? null,
-  });
+  try {
+    return await invoke<CodexAccount>('update_codex_api_key_credentials', {
+      accountId,
+      apiKey,
+      apiBaseUrl: apiBaseUrl ?? null,
+      apiProviderMode: apiProviderMode ?? null,
+      apiProviderId: apiProviderId ?? null,
+      apiProviderName: apiProviderName ?? null,
+      apiModelCatalog: apiModelCatalog ?? null,
+      apiSyncModelCatalogToCodex: apiSyncModelCatalogToCodex ?? null,
+      apiSyncModelCatalogToApiService: apiSyncModelCatalogToApiService ?? null,
+      apiWireApi: apiWireApi ?? null,
+      apiAuthScheme: apiAuthScheme ?? null,
+      apiSupportsWebsockets: apiSupportsWebsockets ?? false,
+      apiSupportsVision: apiSupportsVision ?? false,
+      apiModelVisionSupport: apiModelVisionSupport ?? {},
+      apiVisionRoutingModel: apiVisionRoutingModel ?? null,
+      accountName: accountName ?? null,
+      apiModelContextWindows: apiModelContextWindows ?? null,
+    });
+  } catch (error) {
+    throw normalizeCodexCredentialSaveError(error);
+  }
+}
+
+/** Retry the service projection after a confirmed account commit; never write credentials again. */
+export async function retryCodexApiServiceRefresh(accountId: string): Promise<CodexAccount> {
+  try {
+    return await invoke<CodexAccount>('codex_retry_api_service_refresh', { accountId });
+  } catch (error) {
+    throw normalizeCodexCredentialSaveError(error);
+  }
 }
 
 export async function syncCodexApiKeyProviderAccounts(input: {

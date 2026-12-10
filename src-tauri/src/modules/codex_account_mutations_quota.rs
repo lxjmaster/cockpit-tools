@@ -537,13 +537,15 @@ pub fn update_api_key_credentials(
     let (normalized_key, normalized_base_url) =
         validate_api_key_credentials(&api_key, api_base_url.as_deref())?;
     let new_id = build_api_key_account_id(&normalized_key);
-    let _local_run_guards = [account_id, new_id.as_str()].into_iter()
-        .map(crate::modules::codex_local_account_lease::mutation_lease)
-        .collect::<Result<Vec<_>, _>>()?;
     let edit_locks = api_key_credential_edit_locks(account_id, &new_id)?;
     let _edit_guards = edit_locks
         .iter()
         .map(|lock| lock.lock().map_err(|_| "Codex 账号写入锁已损坏".to_string()))
+        .collect::<Result<Vec<_>, _>>()?;
+    // Queue overlapping edits before taking the OS leases. Old/new IDs can be
+    // identical when only settings change; each transport must be locked once.
+    let _local_run_guards = api_key_credential_edit_ids(account_id, &new_id).into_iter()
+        .map(crate::modules::codex_local_account_lease::mutation_lease)
         .collect::<Result<Vec<_>, _>>()?;
     let mut account =
         load_account(account_id).ok_or_else(|| format!("账号不存在: {}", account_id))?;

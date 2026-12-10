@@ -2857,6 +2857,45 @@ pub fn add_codex_account_from_zcode(
         .ok_or_else(|| "账号保存后无法读取".to_string())
 }
 
+#[derive(Debug, serde::Serialize)]
+#[serde(untagged)]
+pub enum CodexCredentialSaveError {
+    Message(String),
+    RefreshPending {
+        code: &'static str,
+        #[serde(rename = "accountId")]
+        account_id: String,
+        message: String,
+    },
+}
+
+impl From<String> for CodexCredentialSaveError {
+    fn from(message: String) -> Self {
+        Self::Message(message)
+    }
+}
+
+pub(crate) async fn finish_codex_credential_save(
+    account: CodexAccount,
+    refresh: impl std::future::Future<Output = Result<(), String>>,
+) -> Result<CodexAccount, CodexCredentialSaveError> {
+    refresh.await.map_err(|message| CodexCredentialSaveError::RefreshPending {
+        code: "CODEX_API_SERVICE_REFRESH_PENDING",
+        account_id: account.id.clone(),
+        message,
+    })?;
+    Ok(account)
+}
+
+pub(crate) async fn refresh_saved_codex_account(
+    account_id: &str,
+    refresh: impl std::future::Future<Output = Result<(), String>>,
+) -> Result<CodexAccount, CodexCredentialSaveError> {
+    let account = codex_account::load_account(account_id)
+        .ok_or_else(|| format!("账号不存在: {account_id}"))?;
+    finish_codex_credential_save(account, refresh).await
+}
+
 #[tauri::command]
 pub async fn update_codex_api_key_credentials(
     account_id: String,
@@ -2876,7 +2915,7 @@ pub async fn update_codex_api_key_credentials(
     account_name: Option<String>,
     api_model_context_windows: Option<std::collections::HashMap<String, i64>>,
     api_auth_scheme: Option<String>,
-) -> Result<CodexAccount, String> {
+) -> Result<CodexAccount, CodexCredentialSaveError> {
     let account = tauri::async_runtime::spawn_blocking(move || {
         codex_account::update_api_key_credentials(
             &account_id,
@@ -2898,9 +2937,15 @@ pub async fn update_codex_api_key_credentials(
             api_sync_model_catalog_to_api_service,
         )
     }).await.map_err(|error| format!("更新 API Key 任务失败: {}", error))??;
-    codex_local_access::refresh_api_service_models().await
-        .map_err(|error| format!("账号配置已保存，但 API 服务刷新失败: {}", error))?;
-    Ok(account)
+    finish_codex_credential_save(account, codex_local_access::refresh_api_service_models()).await
+}
+
+/// Resume only the service projection after a confirmed credential commit.
+#[tauri::command]
+pub async fn codex_retry_api_service_refresh(
+    account_id: String,
+) -> Result<CodexAccount, CodexCredentialSaveError> {
+    refresh_saved_codex_account(&account_id, codex_local_access::refresh_api_service_models()).await
 }
 
 #[tauri::command]

@@ -1,5 +1,12 @@
 // API Key edits hold only per-ID locks while migrating profiles and gateway references.
 // Weak entries avoid retaining locks for accounts that have already been removed.
+fn api_key_credential_edit_ids<'a>(old_id: &'a str, new_id: &'a str) -> Vec<&'a str> {
+    let mut ids = vec![old_id, new_id];
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
 fn api_key_credential_edit_locks(
     old_id: &str,
     new_id: &str,
@@ -10,18 +17,15 @@ fn api_key_credential_edit_locks(
         .lock()
         .map_err(|_| "Codex 账号写入锁已损坏".to_string())?;
     locks.retain(|_, lock| lock.strong_count() > 0);
-    let mut ids = vec![old_id.to_string(), new_id.to_string()];
     // Sharing either the source or destination ID serializes edits; ordering prevents deadlocks.
-    ids.sort();
-    ids.dedup();
-    Ok(ids
+    Ok(api_key_credential_edit_ids(old_id, new_id)
         .into_iter()
         .map(|id| {
             let lock = locks
-                .get(&id)
+                .get(id)
                 .and_then(std::sync::Weak::upgrade)
                 .unwrap_or_else(|| Arc::new(Mutex::new(())));
-            locks.insert(id, Arc::downgrade(&lock));
+            locks.insert(id.to_string(), Arc::downgrade(&lock));
             lock
         })
         .collect())

@@ -21,14 +21,33 @@ pub struct AccountTransportLease {
     _file: fs::File,
 }
 
+fn lock_contended(error: &std::io::Error) -> bool {
+    // Windows uses ERROR_LOCK_VIOLATION, which is not necessarily WouldBlock.
+    match (error.raw_os_error(), fs2::lock_contended_error().raw_os_error()) {
+        (Some(actual), Some(expected)) => actual == expected,
+        _ => false,
+    }
+}
+
+fn mutation_lock_error(error: std::io::Error, busy_code: &str) -> String {
+    if lock_contended(&error) {
+        busy_code.to_string()
+    } else {
+        format!("CODEX_LOCAL_ACCOUNT_LOCK_FAILED:{error}")
+    }
+}
+
 fn transport_file(root: &Path, account_id: &str) -> Result<fs::File, String> {
     open(root, &format!("model-transport:{account_id}"))
 }
 pub fn transport_lease(account_id: &str) -> Result<Option<AccountTransportLease>, String> {
-    let file = transport_file(&crate::modules::account::get_data_dir()?, account_id)?;
+    transport_lease_at(&crate::modules::account::get_data_dir()?, account_id)
+}
+fn transport_lease_at(root: &Path, account_id: &str) -> Result<Option<AccountTransportLease>, String> {
+    let file = transport_file(root, account_id)?;
     match FileExt::try_lock_shared(&file) {
         Ok(()) => Ok(Some(AccountTransportLease { _file: file })),
-        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
+        Err(error) if lock_contended(&error) => Ok(None),
         Err(error) => Err(error.to_string()),
     }
 }
@@ -41,13 +60,14 @@ pub fn mutation_lease(account_id: &str) -> Result<AccountMutationLease, String> 
 }
 fn mutation_lease_at(root: &Path, account_id: &str) -> Result<AccountMutationLease, String> {
     let file = open(root, account_id)?;
-    FileExt::try_lock_shared(&file).map_err(|_| "CODEX_LOCAL_ACCOUNT_REFRESH_BUSY".to_string())?;
+    FileExt::try_lock_shared(&file)
+        .map_err(|error| mutation_lock_error(error, "CODEX_LOCAL_ACCOUNT_REFRESH_BUSY"))?;
     if marker_alive(&marker_path(root, account_id)) {
         return Err("CODEX_LOCAL_ACCOUNT_REFRESH_BUSY".into());
     }
     let transport = transport_file(root, account_id)?;
     FileExt::try_lock_exclusive(&transport)
-        .map_err(|_| "CODEX_LOCAL_ACCOUNT_TRANSPORT_BUSY".to_string())?;
+        .map_err(|error| mutation_lock_error(error, "CODEX_LOCAL_ACCOUNT_TRANSPORT_BUSY"))?;
     Ok(AccountMutationLease {
         _file: file,
         _transport: transport,
@@ -110,7 +130,7 @@ pub fn try_acquire_at(root: &Path, account_id: &str) -> Result<Option<AccountRun
                 marker,
             }))
         }
-        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
+        Err(error) if lock_contended(&error) => Ok(None),
         Err(error) => Err(error.to_string()),
     }
 }
@@ -133,6 +153,82 @@ pub fn check_refresh_owner(account_id: &str, reason: &str) -> Result<(), String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn contention_uses_the_native_error_code_and_preserves_other_failures() {
+        let busy = fs2::lock_contended_error();
+        assert!(lock_contended(&busy));
+        assert_eq!(mutation_lock_error(busy, "fixture-busy"), "fixture-busy");
+        // Matching only ErrorKind would incorrectly classify this synthetic I/O error.
+        let other = std::io::Error::new(fs2::lock_contended_error().kind(), "fixture I/O failure");
+        assert!(!lock_contended(&other));
+        assert_eq!(mutation_lock_error(other, "fixture-busy"),
+            "CODEX_LOCAL_ACCOUNT_LOCK_FAILED:fixture I/O failure");
+        #[cfg(windows)]
+        assert!(lock_contended(&std::io::Error::from_raw_os_error(33)));
+    }
+
+    #[test]
+    fn transport_reader_waits_for_an_identity_edit_and_recovers_after_release() {
+        let root = tempfile::tempdir().unwrap();
+        let edit = mutation_lease_at(root.path(), "fixture-account").unwrap();
+        assert!(transport_lease_at(root.path(), "fixture-account").unwrap().is_none());
+        drop(edit);
+        assert!(transport_lease_at(root.path(), "fixture-account").unwrap().is_some());
+    }
+
+    #[test]
+    fn transport_process_fixture() {
+        use std::io::{Read, Write};
+        let Some(root) = std::env::var_os("COCKPIT_LEASE_TEST_FIXTURE_ROOT") else {
+            return;
+        };
+        let _transport = transport_lease_at(Path::new(&root), "fixture-account")
+            .unwrap().unwrap();
+        println!("COCKPIT_LEASE_READY");
+        std::io::stdout().flush().unwrap();
+        // The parent closes stdin to release the lease.
+        let _ = std::io::stdin().read(&mut [0u8; 1]);
+    }
+
+    #[test]
+    fn another_process_transport_blocks_edits_then_releases_without_deleting_lock_files() {
+        use std::io::BufRead;
+        use std::process::{Command, Stdio};
+        struct FixtureChild(std::process::Child);
+        impl Drop for FixtureChild {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut child = FixtureChild(Command::new(std::env::current_exe().unwrap())
+            .args(["modules::codex_local_account_lease::tests::transport_process_fixture",
+                "--exact", "--nocapture", "--test-threads=1"])
+            .env("COCKPIT_LEASE_TEST_FIXTURE_ROOT", root.path())
+            .stdin(Stdio::piped()).stdout(Stdio::piped())
+            .spawn().unwrap());
+        let stdout = child.0.stdout.take().unwrap();
+        let (send, receive) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            for line in std::io::BufReader::new(stdout).lines() {
+                if line.unwrap().ends_with("COCKPIT_LEASE_READY") {
+                    let _ = send.send(());
+                }
+            }
+        });
+        let ready = receive.recv_timeout(std::time::Duration::from_secs(10));
+        assert!(ready.is_ok(), "The fixture process did not acquire its lease: {ready:?}");
+        assert!(matches!(mutation_lease_at(root.path(), "fixture-account"),
+            Err(error) if error == "CODEX_LOCAL_ACCOUNT_TRANSPORT_BUSY"));
+        assert!(mutation_lease_at(root.path(), "different-account").is_ok());
+        drop(child.0.stdin.take());
+        assert!(child.0.wait().unwrap().success());
+        reader.join().unwrap();
+        assert!(mutation_lease_at(root.path(), "fixture-account").is_ok());
+        assert!(root.path().join("codex_local_account_leases").is_dir());
+    }
 
     #[test]
     fn model_transport_blocks_identity_edits_without_owning_refresh_chain() {

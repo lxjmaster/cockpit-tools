@@ -7,6 +7,10 @@ import { pelicanProviderTarget } from "./pelican/pelicanProviderModel";
 import { isValidProviderApiKeyUrl } from "../../utils/codexProviderApiKeyUrl";
 import { getCodexAccountQuotaError } from "../../utils/codexProxyRuntimeError";
 import {
+  CodexCredentialRefreshPendingError,
+  createCodexCredentialSaveRecovery,
+} from "../../utils/codexCredentialSaveRecovery";
+import {
   useCallback,
   useEffect,
   useMemo,
@@ -37,6 +41,7 @@ import {
   syncCodexApiKeyProviderAccounts,
   updateCodexAccountName,
   updateCodexApiKeyCredentials,
+  retryCodexApiServiceRefresh,
   updateCodexApiKeyBoundOAuthAccount,
 } from "../../services/codexService";
 import {
@@ -554,6 +559,10 @@ export function useCodexModelProviderManagerController({
     (state) => state.updateAccountInstanceAccess,
   );
   const fetchAccounts = useCodexAccountStore((state) => state.fetchAccounts);
+  const credentialSaveRecovery = useMemo(
+    () => createCodexCredentialSaveRecovery(updateCodexApiKeyCredentials, retryCodexApiServiceRefresh),
+    [],
+  );
   const deleteAccounts = useCodexAccountStore((state) => state.deleteAccounts);
   const [deletingProviderIds, setDeletingProviderIds] = useState<Set<string>>(new Set());
   const deletingProviders = deletingProviderIds.size > 0;
@@ -695,6 +704,10 @@ export function useCodexModelProviderManagerController({
   const [editingApiKey, setEditingApiKey] = useState<EditingApiKeyState | null>(
     null,
   );
+  useEffect(() => {
+    credentialSaveRecovery.clear();
+    return () => credentialSaveRecovery.clear();
+  }, [credentialSaveRecovery, showModal, editingApiKey?.providerId, editingApiKey?.apiKeyId]);
   const cancelledBatchTestRunIdsRef = useRef<Set<string>>(new Set());
   const latestBatchTestRunIdRef = useRef<string | null>(null);
 
@@ -1862,6 +1875,20 @@ export function useCodexModelProviderManagerController({
   const parseServiceError = useCallback(
     (err: unknown): string => {
       const raw = String(err ?? "");
+      if (err instanceof CodexCredentialRefreshPendingError) {
+        return t("codex.modelProviders.accountSavedRefreshPending", {
+          defaultValue: "账户已保存，API 服务刷新失败；再次保存将重试刷新。{{error}}",
+          error: err.refreshError,
+        });
+      }
+      const busyCode = ["CODEX_LOCAL_ACCOUNT_REFRESH_BUSY", "CODEX_LOCAL_ACCOUNT_TRANSPORT_BUSY"]
+        .find(code => raw.includes(code));
+      if (busyCode) {
+        return t("codex.modelProviders.accountBusy", {
+          defaultValue: "账户正由运行中的任务或其他修改占用，请稍后保存。（{{code}}）",
+          code: busyCode,
+        });
+      }
       if (raw.includes("PROVIDER_NAME_REQUIRED")) {
         return t(
           "codex.modelProviders.validation.nameRequired",
@@ -2309,6 +2336,7 @@ export function useCodexModelProviderManagerController({
       return;
     }
     setSaving(true);
+    let providerSaved = false;
     try {
       let savedProvider: CodexModelProvider | null = null;
       if (!providerToUpdate) {
@@ -2365,19 +2393,21 @@ export function useCodexModelProviderManagerController({
       // Keep the persisted provider available after a downstream sync failure so retry is idempotent.
       setProviders(current => [...current.filter(item => item.id !== savedProvider!.id), savedProvider!]);
       setForm(current => ({ ...current, providerId: savedProvider!.id, newApiKey: "", newApiKeyName: "", newUsageApiKey: "" }));
+      providerSaved = true;
       if (accountEditor) {
         const key = savedProvider.apiKeys.find(item => item.id === accountEditor.apiKeyId)
           ?? savedProvider.apiKeys.find(item => newApiKey && item.apiKey.trim() === newApiKey);
         if (!key) throw new Error(t("codex.quickSwitch.validation.apiKeyRequired"));
         setAccountEditor(current => current ? { ...current, apiKeyId: key.id } : null);
         const snapshot = buildCodexModelProviderAccountSnapshot(savedProvider, key.name, key.apiKey);
-        await updateCodexApiKeyCredentials(accountEditor.accountId, key.apiKey, snapshot.apiBaseUrl,
+        const savedAccount = await credentialSaveRecovery.save(accountEditor.accountId, key.apiKey, snapshot.apiBaseUrl,
           snapshot.apiProviderMode, snapshot.apiProviderId, snapshot.apiProviderName, snapshot.apiModelCatalog,
           snapshot.apiSupportsVision, snapshot.apiModelVisionSupport, snapshot.apiVisionRoutingModel,
           snapshot.apiWireApi, snapshot.apiSupportsWebsockets,
           accountEditor.syncModels && snapshot.apiWireApi === "responses" && snapshot.apiProviderMode !== "openai_builtin",
           snapshot.accountName, snapshot.apiModelContextWindows, savedProvider.authScheme ?? "x-api-key",
           accountEditor.syncApiService);
+        setAccountEditor(current => current ? { ...current, accountId: savedAccount.id } : null);
       }
       if (savedProvider && providerToUpdate) {
         const linkedAccountIds = findCodexModelProviderAccountIds([providerToUpdate], accounts, providers);
@@ -2424,12 +2454,22 @@ export function useCodexModelProviderManagerController({
           : t("codex.modelProviders.saveSuccess", "模型供应商已保存"),
       });
     } catch (err) {
-      setFormError(parseServiceError(err));
+      if (accountEditor && err instanceof CodexCredentialRefreshPendingError) {
+        setAccountEditor(current => current ? { ...current, accountId: err.accountId } : null);
+      }
+      const detail = parseServiceError(err);
+      setFormError(providerSaved && !(err instanceof CodexCredentialRefreshPendingError)
+        ? t("codex.modelProviders.accountSyncPending", {
+          defaultValue: "供应商配置已保存，后续步骤尚未完成。{{error}}",
+          error: detail,
+        })
+        : detail);
     } finally {
       setSaving(false);
     }
   }, [
     accountEditor,
+    credentialSaveRecovery,
     editorModelKeyId,
     onAccountEditorClose,
     fetchAccounts,
@@ -2539,7 +2579,7 @@ export function useCodexModelProviderManagerController({
       const inferredApiProviderMode = isOpenAIOfficial ? "openai_builtin" : "custom";
       for (const account of linkedAccounts) {
         const apiProviderMode = account.api_provider_mode ?? inferredApiProviderMode;
-        await updateCodexApiKeyCredentials(
+        await credentialSaveRecovery.save(
           account.id,
           nextApiKey,
           savedProvider.baseUrl,
@@ -2578,13 +2618,13 @@ export function useCodexModelProviderManagerController({
           ? t("codex.modelProviders.validation.apiKeyRequired")
           : t("codex.modelProviders.updateApiKeyFailed", {
               defaultValue: "更新 API Key 失败：{{error}}",
-              error: raw.replace(/^Error:\s*/, ""),
+              error: parseServiceError(err),
             });
       setFormError(message);
     } finally {
       setSaving(false);
     }
-  }, [accounts, editingApiKey, providers, reloadProviders, saving, t]);
+  }, [accounts, credentialSaveRecovery, editingApiKey, parseServiceError, providers, reloadProviders, saving, t]);
 
   const handleRenameApiKey = useCallback(
     async (provider: CodexModelProvider, apiKey: CodexModelProviderApiKey) => {

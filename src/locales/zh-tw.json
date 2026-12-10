@@ -4983,6 +4983,9 @@
         "apiKeyUrlInvalid": "請填寫不含內嵌憑證的 HTTP(S) 管理頁網址；API Key 請填入金鑰欄。"
       },
       "saveSuccess": "模型供應商已儲存",
+      "accountSyncPending": "供應商設定已儲存，後續步驟尚未完成。{{error}}",
+      "accountSavedRefreshPending": "帳號已儲存，API 服務重新整理失敗；再次儲存將重試重新整理。{{error}}",
+      "accountBusy": "帳號正由執行中的任務或其他修改佔用，請稍後儲存。（{{code}}）",
       "confirmDeleteWithAccounts": "確定刪除供應商「{{name}}」及其關聯的 {{count}} 個帳號嗎？",
       "confirmDelete": "確定刪除供應商「{{name}}」嗎？",
       "deleteFailed": "刪除供應商失敗：{{error}}",
