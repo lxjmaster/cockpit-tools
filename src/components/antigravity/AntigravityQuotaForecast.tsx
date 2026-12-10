@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { analyzeAntigravityQuotaCapacity } from '../../services/antigravityTokenUsageService';
 import type { Account } from '../../types/account';
 import type { QuotaCalibrationResponse } from '../../types/antigravityTokenUsage';
+import { getAntigravityTierBadge } from '../../utils/account';
 import {
   buildAntigravityQuotaForecast, nextForecastMidnight, quotaForecastHistoryRange,
 } from '../../utils/antigravityQuotaForecast';
@@ -39,12 +40,17 @@ function ForecastBody({ accounts, maskAccountText }: Props) {
   const { sinceMs, untilMs } = quotaForecastHistoryRange(now);
   const requestKey = `${sinceMs}:${untilMs}:${reload}`;
   const current = result?.requestKey === requestKey ? result : undefined;
+  const forecast = current?.data ? buildAntigravityQuotaForecast(current.data, accounts, now) : null;
+  const nextRefreshAt = forecast?.nextRefreshAt ?? nextForecastMidnight(now);
 
   useEffect(() => {
     const refreshWhenVisible = () => {
       if (document.visibilityState === 'visible') setObservedTime(Date.now());
     };
-    const timer = window.setTimeout(() => setObservedTime(Date.now()), Math.max(1, nextForecastMidnight(now) - Date.now()));
+    const timer = window.setTimeout(
+      () => setObservedTime(Date.now()),
+      Math.max(1, nextRefreshAt - Date.now()),
+    );
     document.addEventListener('visibilitychange', refreshWhenVisible);
     window.addEventListener('focus', refreshWhenVisible);
     return () => {
@@ -52,7 +58,7 @@ function ForecastBody({ accounts, maskAccountText }: Props) {
       document.removeEventListener('visibilitychange', refreshWhenVisible);
       window.removeEventListener('focus', refreshWhenVisible);
     };
-  }, [now]);
+  }, [nextRefreshAt, now]);
 
   useEffect(() => {
     let active = true;
@@ -64,7 +70,6 @@ function ForecastBody({ accounts, maskAccountText }: Props) {
     return () => { active = false; };
   }, [requestKey, sinceMs, untilMs]);
 
-  const forecast = current?.data ? buildAntigravityQuotaForecast(current.data, accounts, now) : null;
   const date = new Intl.DateTimeFormat(lang, { weekday: 'short', month: 'short', day: 'numeric' });
   const time = new Intl.DateTimeFormat(lang, { hour: 'numeric', minute: '2-digit' });
   const compact = new Intl.NumberFormat(lang, { notation: 'compact', maximumFractionDigits: 1 });
@@ -80,7 +85,18 @@ function ForecastBody({ accounts, maskAccountText }: Props) {
   const demandLabel = t('antigravityTokenUsage.forecast.demand');
   const coveredLabel = t('antigravityTokenUsage.forecast.covered');
   const resetLabel = t('antigravityTokenUsage.forecast.resets');
-  const accountName = (id: string) => maskAccountText(accountById.get(id)?.email ?? '');
+  const accountName = (id: string) => maskAccountText(accountById.get(id)?.email ?? id);
+  const renderAccount = (id: string) => {
+    const account = accountById.get(id);
+    const name = accountName(id);
+    const badge = getAntigravityTierBadge(account?.quota);
+    return (
+      <span className="ag-quota-forecast__account">
+        <span className="ag-quota-forecast__account-name" title={name}>{name}</span>
+        <span className={`tier-badge ${badge.className}`}>{badge.label}</span>
+      </span>
+    );
+  };
   const amount = (expected: number | null, covered: number | null) =>
     expected === null && covered === null ? '—' : `${tokens(covered)} / ${tokens(expected)}`;
 
@@ -146,7 +162,7 @@ function ForecastBody({ accounts, maskAccountText }: Props) {
             <ul>
               {day.resets.map((reset) => (
                 <li key={`${reset.accountId}:${reset.kind}`}>
-                  <span>{accountName(reset.accountId)}</span>
+                  {renderAccount(reset.accountId)}
                   <span>{reset.kind === 'weekly'
                     ? t('antigravityTokenUsage.calibration.columns.resetAt')
                     : t('antigravityTokenUsage.forecast.shortReset')}</span>
@@ -159,7 +175,7 @@ function ForecastBody({ accounts, maskAccountText }: Props) {
             <h4>{t('antigravityTokenUsage.forecast.splits')}</h4>
             <ul>
               {[...day.contributions].map(([id, value]) => (
-                <li key={id}><span>{accountName(id)}</span><span>{tokens(value)}</span></li>
+                <li key={id}>{renderAccount(id)}<span>{tokens(value)}</span></li>
               ))}
             </ul>
           </>}

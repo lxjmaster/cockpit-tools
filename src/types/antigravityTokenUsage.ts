@@ -363,6 +363,7 @@ export interface DashboardQueryRequest {
   search?: string;
   source?: string;
   usagePage?: number;
+  /** Omit to use the system time zone, including historical offset changes. */
   tzOffsetMinutes?: number;
   sort?: string;
   order?: string;
@@ -391,6 +392,7 @@ export interface QuotaCalibrationAccountSummary {
   accountId: string;
   email: string;
   tier: string;
+  subscriptionTier?: string | null;
   inScope: boolean;
   weeklyRemaining: number | null;
   weeklyResetAt: number | null;
@@ -429,6 +431,7 @@ export interface QuotaCalibrationAccountDrop {
   accountId: string;
   email: string;
   tier: string;
+  subscriptionTier?: string | null;
   weeklyDrop: number;
   h5Drop: number;
   thirdPartyDrop: number;

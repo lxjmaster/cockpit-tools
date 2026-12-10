@@ -876,6 +876,58 @@ export const CLAUDE_DESKTOP_GATEWAY_PROVIDER_PRESETS: readonly ClaudeDesktopGate
       { supports1m: true },
     ),
   },
+  {
+    id: 'topxai',
+    name: 'TopxAI',
+    baseUrls: ['https://api.topxai.xyz'],
+    authScheme: 'bearer',
+    connectionMode: 'local_mapping',
+    website: 'https://api.topxai.xyz',
+    apiKeyUrl: 'https://api.topxai.xyz/keys',
+    modelMappings: roleMappedRoutes('topx-arc', 'topx-orb', 'topx-pip', { supports1m: true }),
+  },
+  {
+    id: 'ruapi',
+    name: 'RuAPI',
+    baseUrls: ['https://www.ruapi.ai'],
+    authScheme: 'bearer',
+    connectionMode: 'local_mapping',
+    website: 'https://www.ruapi.ai',
+    apiKeyUrl: 'https://www.ruapi.ai/register?lng=en',
+    modelMappings: roleMappedRoutes(
+      'claude-sonnet-5-5',
+      'claude-opus-5-5',
+      'claude-haiku-5-5',
+    ),
+  },
+  {
+    id: 'infer',
+    name: 'Infer by Flow7',
+    baseUrls: ['https://infer.flow7.org'],
+    authScheme: 'bearer',
+    connectionMode: 'local_mapping',
+    website: 'https://infer.flow7.org',
+    apiKeyUrl: 'https://infer.flow7.org/app#/keys',
+    modelMappings: roleMappedRoutes(
+      'infer/claude-sonnet-5-5:low-cost',
+      'infer/claude-opus-5-5:low-cost',
+      'infer/claude-sonnet-5-5:low-cost',
+    ),
+  },
+  {
+    id: 'brocoding',
+    name: 'Brocoding',
+    baseUrls: ['https://brocod.ing'],
+    authScheme: 'bearer',
+    connectionMode: 'local_mapping',
+    website: 'https://brocod.ing',
+    apiKeyUrl: 'https://brocod.ing/keys',
+    modelMappings: roleMappedRoutes(
+      'claude-sonnet-5.5',
+      'claude-opus-5.5',
+      'claude-haiku-5.5',
+    ),
+  },
 ];
 
 export function getDefaultClaudeDesktopGatewayProviderPresetId(): string {

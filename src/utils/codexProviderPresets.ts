@@ -49,10 +49,11 @@ export const MINIMAX_EN_API_PROVIDER_ID = "minimax_en";
 export const MINIMAX_CODEX_MODEL_CATALOG = [
   "MiniMax-M3",
   "MiniMax-M3.1-Flash",
+  "MiniMax-M4",
   "MiniMax-M2.7",
 ] as const;
 /** MiniMax models whose published input modalities include images. */
-export const MINIMAX_CODEX_VISION_MODEL_CATALOG = ["MiniMax-M3", "MiniMax-M3.1-Flash"] as const;
+export const MINIMAX_CODEX_VISION_MODEL_CATALOG = ["MiniMax-M3", "MiniMax-M3.1-Flash", "MiniMax-M4"] as const;
 /** OpenCode Go models exposed through its OpenAI-compatible chat completions API. */
 export const OPENCODE_GO_CODEX_MODEL_CATALOG = [...opencodeGoCatalog.legacyModels, opencodeGoCatalog.imageModel];
 
@@ -519,8 +520,44 @@ export const CODEX_API_PROVIDER_PRESETS: readonly CodexApiProviderPreset[] = [
     name: "Impact Relay",
     baseUrls: ["https://api.impact-relay.com/v1"],
     modelCatalog: ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra"],
-    website: "https://impact-relay.com/",
+    website: "https://impact-relay.com",
     apiKeyUrl: "https://impact-relay.com/api-keys",
+  },
+  {
+    id: "topxai",
+    name: "TopxAI",
+    baseUrls: ["https://api.topxai.xyz/v1"],
+    modelCatalog: ["topx-arc", "topx-orb", "topx-pip"],
+    website: "https://api.topxai.xyz/",
+    apiKeyUrl: "https://api.topxai.xyz/keys",
+  },
+  {
+    id: "ruapi",
+    name: "RuAPI",
+    baseUrls: ["https://www.ruapi.ai/v1"],
+    modelCatalog: ["gpt-6-luna", "gpt-6.2-sol"],
+    website: "https://www.ruapi.ai/",
+    apiKeyUrl: "https://www.ruapi.ai/register?lng=en",
+  },
+  {
+    id: "infer",
+    name: "Infer by Flow7",
+    baseUrls: ["https://infer.flow7.org/v1"],
+    modelCatalog: [
+      "infer/gpt-6.2-sol:low-cost",
+      "infer/gpt-6.2-astra:low-cost",
+      "infer/gpt-6.1-terra:low-cost",
+    ],
+    website: "https://infer.flow7.org",
+    apiKeyUrl: "https://infer.flow7.org/app#/keys",
+  },
+  {
+    id: "brocoding",
+    name: "Brocoding",
+    baseUrls: ["https://brocod.ing/v1"],
+    modelCatalog: ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra"],
+    website: "https://brocod.ing",
+    apiKeyUrl: "https://brocod.ing/keys",
   },
 ];
 

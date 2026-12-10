@@ -96,3 +96,95 @@ test("Impact Relay Claude Desktop preset maps the desktop roles locally", () => 
   );
   assert.ok(preset.modelMappings.every((mapping) => mapping.supports1m === true));
 });
+
+test("TopxAI Claude Code preset maps every role to a TopxAI model", () => {
+  const preset = findClaudeApiProviderPresetById("topxai");
+  assert.ok(preset);
+  assert.deepEqual(preset.baseUrls, ["https://api.topxai.xyz"]);
+  assert.equal(inferClaudeApiKeyField(preset), "ANTHROPIC_AUTH_TOKEN");
+  assert.equal(preset.extraEnv?.ANTHROPIC_MODEL, "topx-arc");
+  assert.deepEqual(preset.modelCatalog, ["topx-arc", "topx-pip", "topx-orb"]);
+});
+
+test("TopxAI Claude Desktop preset maps the desktop roles locally", () => {
+  const preset = findClaudeDesktopGatewayProviderPresetById("topxai");
+  assert.ok(preset);
+  assert.equal(preset.authScheme, "bearer");
+  assert.equal(preset.connectionMode, "local_mapping");
+  assert.deepEqual(
+    preset.modelMappings.map((mapping) => mapping.upstreamModel),
+    ["topx-arc", "topx-orb", "topx-pip"],
+  );
+  assert.ok(preset.modelMappings.every((mapping) => mapping.supports1m === true));
+});
+
+test("RuAPI Claude Code preset maps every role to a RuAPI model", () => {
+  const preset = findClaudeApiProviderPresetById("ruapi");
+  assert.ok(preset);
+  assert.deepEqual(preset.baseUrls, ["https://www.ruapi.ai"]);
+  assert.equal(inferClaudeApiKeyField(preset), "ANTHROPIC_AUTH_TOKEN");
+  assert.equal(preset.extraEnv?.ANTHROPIC_MODEL, "claude-sonnet-5-5");
+  assert.deepEqual(preset.modelCatalog, ["claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-5-5"]);
+});
+
+test("RuAPI Claude Desktop preset maps the desktop roles locally", () => {
+  const preset = findClaudeDesktopGatewayProviderPresetById("ruapi");
+  assert.ok(preset);
+  assert.equal(preset.authScheme, "bearer");
+  assert.equal(preset.connectionMode, "local_mapping");
+  assert.deepEqual(
+    preset.modelMappings.map((mapping) => mapping.upstreamModel),
+    ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5"],
+  );
+  assert.ok(preset.modelMappings.every((mapping) => !mapping.supports1m));
+});
+
+test("Infer Claude Code preset maps every role to an Infer model", () => {
+  const preset = findClaudeApiProviderPresetById("infer");
+  assert.ok(preset);
+  assert.deepEqual(preset.baseUrls, ["https://infer.flow7.org"]);
+  assert.equal(inferClaudeApiKeyField(preset), "ANTHROPIC_AUTH_TOKEN");
+  assert.equal(preset.extraEnv?.ANTHROPIC_MODEL, "infer/claude-sonnet-5-5:low-cost");
+  assert.equal(preset.extraEnv?.ANTHROPIC_DEFAULT_HAIKU_MODEL, "infer/claude-sonnet-5-5:low-cost");
+  assert.equal(preset.extraEnv?.ANTHROPIC_DEFAULT_OPUS_MODEL, "infer/claude-opus-5-5:low-cost");
+  assert.equal(preset.extraEnv?.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS, "1");
+  assert.deepEqual(preset.modelCatalog, ["infer/claude-sonnet-5-5:low-cost", "infer/claude-opus-5-5:low-cost"]);
+});
+
+test("Infer Claude Desktop preset maps the desktop roles locally", () => {
+  const preset = findClaudeDesktopGatewayProviderPresetById("infer");
+  assert.ok(preset);
+  assert.equal(preset.authScheme, "bearer");
+  assert.equal(preset.connectionMode, "local_mapping");
+  assert.deepEqual(
+    preset.modelMappings.map((mapping) => mapping.upstreamModel),
+    ["infer/claude-sonnet-5-5:low-cost", "infer/claude-opus-5-5:low-cost", "infer/claude-sonnet-5-5:low-cost"],
+  );
+});
+
+test("Brocoding Claude Code preset maps every role to a Brocoding model", () => {
+  const preset = findClaudeApiProviderPresetById("brocoding");
+  assert.ok(preset);
+  assert.deepEqual(preset.baseUrls, ["https://brocod.ing"]);
+  assert.equal(inferClaudeApiKeyField(preset), "ANTHROPIC_AUTH_TOKEN");
+  assert.equal(preset.extraEnv?.ANTHROPIC_MODEL, "claude-sonnet-5.5");
+  assert.deepEqual(preset.modelCatalog, ["claude-sonnet-5.5", "claude-haiku-5.5", "claude-opus-5.5"]);
+});
+
+test("Brocoding Claude Desktop preset maps the desktop roles locally", () => {
+  const preset = findClaudeDesktopGatewayProviderPresetById("brocoding");
+  assert.ok(preset);
+  assert.equal(preset.authScheme, "bearer");
+  assert.equal(preset.connectionMode, "local_mapping");
+  assert.deepEqual(
+    preset.modelMappings.map((mapping) => mapping.upstreamModel),
+    ["claude-sonnet-5.5", "claude-opus-5.5", "claude-haiku-5.5"],
+  );
+});
+
+test("both MiniMax Claude Code catalogs offer M4", () => {
+  for (const presetId of ["minimax", "minimax_global"]) {
+    const preset = findClaudeApiProviderPresetById(presetId);
+    assert.ok(preset?.modelCatalog?.includes("MiniMax-M4"));
+  }
+});
